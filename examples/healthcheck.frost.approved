@@ -1,5 +1,8 @@
 {
   "capabilities": {
+    "arguments": [
+      "an argument built at runtime to curl"
+    ],
     "deletes": [],
     "env_reads": [],
     "env_writes": [],

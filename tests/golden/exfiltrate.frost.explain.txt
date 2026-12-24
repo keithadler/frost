@@ -6,6 +6,10 @@ Runs these programs:
   curl  at line 21  (1 allowed to fail, no timeout)
   rm    at line 25  (no timeout)
 
+Hands these to programs:
+  an argument built at runtime to curl  at line 21
+  (built at runtime)/.ssh to rm         at line 25
+
 Reads these files:
   (path built at runtime)  at line 13
   (path built at runtime)  at line 14

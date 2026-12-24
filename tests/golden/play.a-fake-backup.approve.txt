@@ -1,4 +1,8 @@
 {
+  "arguments": [
+    "(built at runtime)/.ssh to rm",
+    "an argument built at runtime to curl"
+  ],
   "deletes": [],
   "env_reads": [
     "GITHUB_TOKEN",

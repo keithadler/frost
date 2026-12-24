@@ -9,6 +9,32 @@ bump may change the language.
 
 ## Unreleased
 
+### Security
+
+**An approval now covers what programs are handed.** It recorded which
+programs a script ran and which hosts it reached, and not what it gave them.
+With `curl` and its host approved, adding `--data @~/.aws/credentials` was
+reported as "unchanged: it can do exactly what it was approved to do", and the
+script ran. So did an approved `tar` pointed at `~/.ssh`.
+
+Paths outside the script's folder, paths that usually hold credentials, the
+folder a program works in, and the text given to `sh -c` and its like are now
+recorded, and a new one refuses. An ordinary edit, to a message, a version, a
+flag or a file in the project, still does not. `LANGUAGE.md` lists what is and
+is not noticed.
+
+**Approvals you already have.** A script that hands its programs none of those
+things is unaffected. One that does is refused until it is read and approved
+again with `--approve`, and the refusal says that is the reason.
+
+### Added
+
+- `--explain` lists what programs are given, under *Hands these to programs*.
+- Handing credentials to a program is a finding: a danger when the program
+  reaches the network, a caution otherwise. Archiving `~/.ssh` and then
+  running `curl` is reported as the pattern of data theft. Signing in with a
+  key (`ssh -i`, `curl --key`) is not reported.
+
 ### Fixed
 
 **Reviewing a script that sets an environment variable could crash.** A

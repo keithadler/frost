@@ -5,6 +5,9 @@ This script runs curl, reaches the internet using curl, and waits at least 2 sec
 Runs these programs:
   curl  at line 14
 
+Hands these to programs:
+  an argument built at runtime to curl  at line 14
+
 Reaches these hosts:
   (destination built at runtime)  at line 14
 

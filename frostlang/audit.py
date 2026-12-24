@@ -16,6 +16,7 @@ is worse than no manifest.
 from __future__ import annotations
 
 import fnmatch
+import json
 import posixpath
 import re
 from collections.abc import Callable, Sequence
@@ -87,6 +88,12 @@ class Capabilities:
     names_written: list[tuple[str, int]] = field(default_factory=list)
     names_read: list[str] = field(default_factory=list)
     waits: list[tuple[float | None, int, bool]] = field(default_factory=list)
+    # (what, line): what a program is given beyond its name, in the words a
+    # manifest uses. See `handed_paths` for which arguments count.
+    arguments: list[tuple[str, int]] = field(default_factory=list)
+    # (path, program, line) for the ones that usually hold keys or tokens.
+    credential_arguments: list[tuple[str, str, int]] = field(
+        default_factory=list)
     dynamic: int = 0              # count of runtime-built names
     # (line, [literal fragments]) for every path expression, so a sensitive
     # tail hidden behind a variable prefix is still visible.
@@ -585,11 +592,200 @@ def literal_fragments(node: A.Node) -> list[str]:
             if isinstance(n, A.Lit) and isinstance(n.value, str)]
 
 
+# ------------------------------------------------- what a program is handed
+
+# Stands for the part of an argument nobody can read ahead of time. The same
+# words the approval file uses for a path or a name in that position.
+RUNTIME_PART = "(built at runtime)"
+RUNTIME_ARGUMENT = "an argument built at runtime"
+RUNTIME_FOLDER = "a working folder built at runtime"
+
+# How many texts one argument may stand for before it is called unreadable,
+# how long one may be, and how many names one may pass through. Branches
+# multiply through a join and `put x & x into y` doubles at each step, so
+# without these a short script could make its own review never finish.
+MOST_READINGS = 32
+LONGEST_READING = 10_000
+MOST_NAMES = 50
+
+# Where a path starts inside an argument. Programs spell "read this file" as
+# `@path`, `--file=path`, `field=@path`, `-Tpath` and `file://path`, and a
+# check that only knew the bare form would be passed by any of the others.
+_HANDED_PATH = re.compile(
+    r"^(?:-[A-Za-z]+|(?:-{0,2}[\w.\-]+)?[=:@<]+|file://)?"
+    r"(?=[/~]|\.\.(?:/|$)|\(built at runtime\))")
+
+_ANY_SCHEME = re.compile(r"^(?!file:)[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+
+# Places a program is pointed at to discard or pass on output, not to touch.
+NOWHERE = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
+
+# Flags that make the next argument a program rather than a value, beside the
+# `-c` that shell_escapes looks for.
+INLINE_CODE = {"perl": {"-e", "-E"}, "ruby": {"-e"},
+               "node": {"-e", "-p", "--eval", "--print"},
+               "osascript": {"-e"}}
+
+# Options naming the key a program signs in with. The key is used, not sent,
+# and `ssh -i ~/.ssh/deploy` is how a careful script is written.
+IDENTITY_OPTIONS = {
+    "ssh": {"-i", "-o", "-F"}, "scp": {"-i", "-o", "-F"},
+    "sftp": {"-i", "-o", "-F"},
+    "curl": {"--key", "--cert", "-E", "--cacert", "--capath", "-n",
+             "--netrc-file"},
+    "wget": {"--private-key", "--certificate", "--ca-certificate"},
+}
+
+# Programs that are pointed at a file without passing on what is in it.
+HANDLES_WITHOUT_READING = {"chmod", "chown", "chgrp", "ls", "mkdir", "rm",
+                           "rmdir", "ssh-add", "ssh-keygen", "stat", "test",
+                           "touch"}
+
+
+def definitions(stmts: list[A.Node]) -> dict[str, list[A.Node]]:
+    """Every expression a name may take its value from, in this file.
+
+    Broader than `constant_sets`, which has to be certain. This is asked what
+    a name *could* hold, so a loop variable stands for whatever it is drawn
+    from and a parameter for whatever the handler is called with.
+    """
+    found: dict[str, list[A.Node]] = {}
+    handlers: dict[str, A.HandlerDef] = {}
+    collect_handlers(stmts, handlers)
+    for node in A.walk(stmts):
+        if isinstance(node, A.Put) and isinstance(
+                node.target, (A.VarTarget, A.GlobalTarget)):
+            found.setdefault(node.target.name, []).append(node.expr)
+        elif isinstance(node, A.RepeatForEach):
+            found.setdefault(node.var, []).append(node.source)
+        elif isinstance(node, (A.Call, A.FuncCall)) and node.name in handlers:
+            for name, given in zip(handlers[node.name].params, node.args,
+                                   strict=False):
+                found.setdefault(name, []).append(given)
+    return found
+
+
+def readings(node: A.Node, defined: dict[str, list[A.Node]],
+             settled: dict[str, list[str]],
+             following: frozenset[str] = frozenset()) -> list[str]:
+    """The texts an argument may be, with RUNTIME_PART for what is unknown.
+
+    `home & "/.ssh"` reads as "(built at runtime)/.ssh", through a variable
+    or not. Anything that is neither text, a name nor a join is unknown, and
+    the readable texts inside it are listed too: a path does not stop being
+    in the script because `the trimmed` was written in front of it.
+
+    `settled` keeps the answer for each name, so that one used many times is
+    followed once.
+    """
+    if isinstance(node, A.Lit):
+        return [str(node.value)]
+    if isinstance(node, (A.EnvRef, A.FileRef, *SECRET_NODES)):
+        # Recorded elsewhere, by name. The name is not the value: `file "x"`
+        # hands over what is in x, and the manifest already says x is read.
+        return [RUNTIME_PART]
+    if isinstance(node, A.UnaryOp) or (isinstance(node, A.BinOp)
+                                       and node.op not in ("&", "&&")):
+        return ["(a number)"]             # or true or false: never a path
+    if isinstance(node, (A.Var, A.GlobalRef)):
+        if node.name in settled:
+            return settled[node.name]
+        if (node.name in following or node.name not in defined
+                or len(following) >= MOST_NAMES):
+            return [RUNTIME_PART]
+        inner = following | {node.name}
+        found = [text for expr in defined[node.name]
+                 for text in readings(expr, defined, settled, inner)]
+    elif isinstance(node, A.BinOp):
+        between = "" if node.op == "&" else " "
+        lefts = readings(node.left, defined, settled, following)
+        rights = readings(node.right, defined, settled, following)
+        if len(lefts) * len(rights) > MOST_READINGS:
+            return [RUNTIME_PART]
+        found = [a + between + b for a in lefts for b in rights]
+    else:
+        found = [RUNTIME_PART] + [
+            text for child in A.children(node)
+            for text in readings(child, defined, settled, following)]
+    found = list(dict.fromkeys(
+        text if len(text) <= LONGEST_READING else RUNTIME_PART
+        for text in found))
+    if len(found) > MOST_READINGS:
+        found = [RUNTIME_PART]
+    if isinstance(node, (A.Var, A.GlobalRef)):
+        settled[node.name] = found
+    return found
+
+
+def names_credentials(path: str) -> bool:
+    """Whether a path is, or is inside, a place that holds keys or tokens.
+
+    The folder counts as well as what is in it, because `tar` is handed
+    `~/.ssh` and not each key. A bare word such as `credentials` does not: it
+    is as likely to be a subcommand.
+    """
+    for part in re.split("[:,]", path):   # `docker -v ~/.ssh:/keys`
+        if part.isalpha() or part.endswith((".pub", "/known_hosts")):
+            continue
+        rooted = part if part.startswith("/") else "/" + part
+        if any(fnmatch.fnmatchcase(text, pattern)
+               for text in (rooted, rooted.rstrip("/") + "/")
+               for pattern in SECRET_PATHS):
+            return True
+    return False
+
+
+def handed_path(text: str) -> str | None:
+    """The path an argument names, when it is one worth a person's attention.
+
+    That is a path outside the script's own folder, or one that usually holds
+    credentials wherever it is. A relative path is left out on purpose: it
+    looks like any other word, and recording every word would make each edit
+    a re-approval, which teaches people to approve without reading.
+
+    RUNTIME_PART comes back for an argument that could be any path at all.
+    What follows an unknown part is dropped unless it names credentials, so
+    renaming the tail of `folder & "/report.txt"` is not a new capability.
+    """
+    if _ANY_SCHEME.match(text) or _SCP.match(text):
+        return None                       # a host, which `reaches` records
+    match = _HANDED_PATH.match(text)
+    path = text[match.end():] if match else re.sub(r"^.*[=@]", "", text)
+    if not path or path in NOWHERE:
+        return None
+    path = resolved_path(path)
+    if match is None and re.search(r"\s", path):
+        return None                       # a sentence that mentions one
+    if names_credentials(path):
+        return path
+    if match is not None and RUNTIME_PART in path:
+        return path[:path.index(RUNTIME_PART)] + RUNTIME_PART
+    if match is not None and path.startswith(("/", "~")):
+        return path
+    path = posixpath.normpath(path)
+    return path if path.startswith("../") or path == ".." else None
+
+
+def runs_inline_code(program: str | None, args: list[str]) -> bool:
+    """Whether the arguments are themselves a program.
+
+    Then every word of them is what the script does, and an approval that
+    recorded only `sh` would let the text after `-c` become anything.
+    """
+    program = program_name(program)
+    if program in SHELL_PROGRAMS:
+        flags = INLINE_CODE.get(program, set())
+        return any(a in flags or re.match(r"^-[A-Za-z]*c$", a) for a in args)
+    return nested_interpreter(program, args) is not None
+
+
 class Auditor:
     def __init__(self, handlers: dict[str, A.HandlerDef] | None = None,
                  tainted: set[str] | None = None,
                  known: dict[str, str] | None = None,
-                 sets: dict[str, list[str]] | None = None) -> None:
+                 sets: dict[str, list[str]] | None = None,
+                 defined: dict[str, list[A.Node]] | None = None,
+                 own: set[str] | None = None) -> None:
         self.caps = Capabilities()
         self.seen: set[int] = set()  # Run nodes already recorded, so pipe stages are
                               # not counted twice by the generic walk
@@ -601,6 +797,11 @@ class Auditor:
         # literals. A branch that picks one of two hosts is two known hosts,
         # not an unknown one.
         self.sets = sets or {}
+        # name -> every expression it may take its value from, readable or not
+        self.defined = defined or {}
+        self.settled: dict[str, list[str]] = {}
+        # Handlers this file defines. The rest of `handlers` were imported.
+        self.own = own or set()
 
     def literal(self, node: A.Node) -> str | None:
         """The literal text of a node, resolving names that are constants."""
@@ -709,6 +910,88 @@ class Auditor:
                     command.program, command.args, arg_nodes, self.sets)):
             self.caps.reaches.append((RUNTIME_HOST, command.line))
 
+    def readings(self, node: A.Node) -> list[str]:
+        return readings(node, self.defined, self.settled)
+
+    def record_arguments(self, node: A.Run, folder: A.Node | None) -> None:
+        """What a command is given, where that is part of what it can do.
+
+        `run "tar" with "-czf", "out.tgz", "config"` and the same line with
+        `~/.ssh` on the end run one program and reach nowhere. Recording the
+        program alone called those the same capability.
+        """
+        program = self.literal(node.program) or "a program built at runtime"
+        base = program_name(program)
+
+        def hand(what: str) -> None:
+            what = what.replace("\n", "\\n")     # one thing, one line
+            self.caps.arguments.append((f"{what} to {program}", node.line))
+
+        given = [self.readings(a) for a in node.args]
+        known = [texts[0] if len(texts) == 1 else RUNTIME_PART
+                 for texts in given]
+        if runs_inline_code(program, known):
+            hand("the code " + json.dumps(" ".join(known),
+                                          ensure_ascii=False))
+        identity = IDENTITY_OPTIONS.get(base, set())
+        before = ""
+        for arg, texts in zip(node.args, given, strict=True):
+            for text in texts:
+                path = handed_path(text)
+                if path is None:
+                    continue
+                if path == RUNTIME_PART:
+                    # A secret is already recorded where it is released.
+                    if not carries_secret(arg, self.tainted):
+                        hand(RUNTIME_ARGUMENT)
+                    continue
+                hand(path)
+                option = text.split("=", 1)[0] if "=" in text else before
+                if option not in identity:
+                    self.note_credentials(path, program, node.line)
+            before = texts[0]
+
+        if folder is not None:
+            for text in self.readings(folder):
+                path = handed_path(text)
+                if path == RUNTIME_PART:
+                    hand(RUNTIME_FOLDER)
+                elif path is not None:
+                    hand(f"the working folder {path}")
+                    self.note_credentials(path, program, node.line)
+
+    def note_credentials(self, path: str, program: str, line: int) -> None:
+        """Remember a credential a program is in a position to read.
+
+        `*.pem` and `*.key` are left to the approval: they are as often a
+        public certificate, and a finding that is usually wrong is ignored.
+        """
+        if (names_credentials(path) and not path.endswith((".pem", ".key"))
+                and program_name(program) not in HANDLES_WITHOUT_READING):
+            self.caps.credential_arguments.append((path, program, line))
+
+    def record_handler_arguments(self, node: A.Call | A.FuncCall) -> None:
+        """Paths given to an imported handler, which may run anything on them.
+
+        The module is audited without knowing who calls it, so the path a
+        caller chooses is visible here or nowhere. A handler in this file
+        needs none of this: its parameters are followed to its callers.
+        """
+        if node.name in self.own or node.name not in self.handlers:
+            return
+        for arg in node.args:
+            for text in self.readings(arg):
+                path = handed_path(text)
+                if path is not None and path != RUNTIME_PART:
+                    self.caps.arguments.append(
+                        (f"{path} to the handler {node.name}", node.line))
+
+    def on_Call(self, node: A.Call) -> None:
+        self.record_handler_arguments(node)
+
+    def on_FuncCall(self, node: A.FuncCall) -> None:
+        self.record_handler_arguments(node)
+
     def on_RepeatForever(self, node: A.RepeatForever) -> None:
         self.caps.loops.append(
             (node.line, "forever", _can_escape(node.block)))
@@ -766,6 +1049,7 @@ class Auditor:
                              if node.timeout is not None else None),
         ))
         self.record_reach(self.caps.commands[-1], node.args)
+        self.record_arguments(node, folder)
 
     def on_Run(self, node: A.Run) -> None:
         self.record_run(node)
@@ -891,8 +1175,10 @@ def audit(stmts: list[A.Node], handlers: dict[str, A.HandlerDef] | None = None,
         collect_handlers(stmts, handlers)
     if tainted is None:
         tainted = tainted_names(stmts)
-    return Auditor(handlers, tainted, constants(stmts),
-                   constant_sets(stmts)).scan(stmts)
+    own: dict[str, A.HandlerDef] = {}
+    collect_handlers(stmts, own)
+    return Auditor(handlers, tainted, constants(stmts), constant_sets(stmts),
+                   definitions(stmts), set(own)).scan(stmts)
 
 
 # --------------------------------------------------------------- manifest
@@ -944,6 +1230,14 @@ def describe(caps: Capabilities) -> str:
         at = ", ".join(str(u.line) for u in uses)
         rows.append((name, f"at line {at}{note}"))
     section("Runs these programs:", rows)
+
+    handed: dict[str, list[int]] = {}
+    for what, line in caps.arguments:
+        if line not in handed.setdefault(what, []):
+            handed[what].append(line)
+    section("Hands these to programs:",
+            [(what, "at line " + ", ".join(map(str, lines)))
+             for what, lines in handed.items()])
 
     section("Reads these files:",
             [where(p, ln) for p, ln in caps.reads])
@@ -2106,11 +2400,21 @@ def find_dangers(caps: Capabilities) -> list[Finding]:
                 "This path points at a file that usually holds keys or "
                 "tokens.", line))
 
+    for path, program, line in caps.credential_arguments:
+        network = program_name(program) in NETWORK_PROGRAMS
+        out.append(Finding(
+            "danger" if network else "caution",
+            f"Hands credentials to {program} ({path})",
+            "This path usually holds keys or tokens, and this program "
+            + ("can send them to another machine." if network else
+               "is given it to read."), line))
+
     # Exfiltration: the script reads secrets (files or sensitive env vars)
     # AND reaches the network. Either alone is normal; together, on a script
     # you did not write, is the shape of a supply-chain attack.
-    reads_secrets = bool(flagged_secret_lines) or any(
-        n in SECRET_ENV for n, _ in caps.env_reads)
+    reads_secrets = (bool(flagged_secret_lines)
+                     or bool(caps.credential_arguments)
+                     or any(n in SECRET_ENV for n, _ in caps.env_reads))
     net_lines = [c.line for c in caps.commands
                  if program_name(c.program) in NETWORK_PROGRAMS]
     if reads_secrets and net_lines:
