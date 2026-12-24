@@ -265,11 +265,14 @@ runtime is confined too:
 
 ```text
 sandbox may run "git", "make"
+sandbox may read "src/*", "Makefile", ".git/*", "~/.gitconfig"
 sandbox may write "build/*"
 sandbox may reach the network
 ```
 
-Network is all-or-nothing; a per-host rule is refused rather than faked. Write
+A program can read what is named, what it may write and the system's own files,
+and nothing in the home folder. Network is all-or-nothing; a per-host rule is
+refused rather than faked. Write
 scripts that stay inside a narrow boundary: prefer a scratch directory the job
 owns over /tmp, and name only the programs actually needed.
 

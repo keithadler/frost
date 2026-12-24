@@ -7,6 +7,9 @@ Runs these programs:
   sort  at line 44, 46  (no timeout)
   uniq  at line 45  (no timeout)
 
+Hands these to programs:
+  an argument built at runtime to awk  at line 43
+
 Reads these files:
   (path built at runtime)  at line 13
   (path built at runtime)  at line 21

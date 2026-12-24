@@ -1,4 +1,9 @@
 {
+  "arguments": [
+    "/var/cache to chmod",
+    "/var/cache/build to find",
+    "/var/cache/build to rm"
+  ],
   "deletes": [],
   "env_reads": [],
   "env_writes": [],

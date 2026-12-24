@@ -7,6 +7,83 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/), and
 frost follows [semantic versioning](https://semver.org/): before 1.0, a minor
 bump may change the language.
 
+## 0.12.0 - 2026-12-24
+
+**Upgrade if you rely on an approval or on `--sandbox`.** In 0.11.0 and earlier
+an approved program could be pointed at new files without anybody being told,
+and the sandbox did not limit what programs read. Both are fixed here. So is a
+crash that 0.11.0 introduced.
+
+A minor bump rather than a patch, because some things that worked will stop:
+
+- An approval of a script that hands a program a path outside its folder, or
+  code such as `sh -c`, has to be recorded again.
+- A sandbox policy that names folders to read now holds programs to them, and
+  one with no `sandbox may read` line lets them read only the system's files.
+  `sandbox may read "*"` is the old behaviour.
+- Where a machine cannot limit reads, such as some containers, `--sandbox`
+  refuses to run unless the policy says `sandbox may read "*"`.
+- `--explain` calls a script dangerous when it hands credentials to a program
+  that reaches the network, and then exits 1.
+
+### Security
+
+**An approval now covers what programs are handed.** It recorded which
+programs a script ran and which hosts it reached, and not what it gave them.
+With `curl` and its host approved, adding `--data @~/.aws/credentials` was
+reported as "unchanged: it can do exactly what it was approved to do", and the
+script ran. So did an approved `tar` pointed at `~/.ssh`.
+
+Paths outside the script's folder, paths that usually hold credentials, the
+folder a program works in, and the text given to `sh -c` and its like are now
+recorded, and a new one refuses. An ordinary edit, to a message, a version, a
+flag or a file in the project, still does not. `LANGUAGE.md` lists what is and
+is not noticed.
+
+**Approvals you already have.** A script that hands its programs none of those
+things is unaffected. One that does is refused until it is read and approved
+again with `--approve`, and the refusal says that is the reason.
+
+**`--sandbox` now limits what programs read.** `sandbox may read` bound
+frost's own reads and not the programs it started, so a policy naming only the
+project still let `tar` archive `~/.ssh`. A program may now read what the
+policy names, what it may write, and the system's own files. Held by the
+kernel on macOS and Linux, and proved by the self-test before each run.
+
+**frost's own file check could be stepped around.** With `sandbox may read
+"/work/build/*"`, `put file "/work/build/../../key.txt"` was allowed, and so
+was a link inside the folder leading out of it. Writes and deletes had the
+same gap. Paths are now resolved before they are compared.
+
+**Policies you already have.** One that says `sandbox may read "*"` behaves as
+it did. One that names folders now holds programs to them, and one with no
+`sandbox may read` line lets programs read only the system's own files. If a
+job fails, add the line it needs; the hint says when the sandbox may be why.
+Where the machine cannot limit reads, as in some containers, frost refuses to
+run rather than letting them through.
+
+### Added
+
+- `--explain` lists what programs are given, under *Hands these to programs*.
+- Handing credentials to a program is a finding: a danger when the program
+  reaches the network, a caution otherwise. Archiving `~/.ssh` and then
+  running `curl` is reported as the pattern of data theft. Signing in with a
+  key (`ssh -i`, `curl --key`) is not reported.
+
+### Fixed
+
+**Reviewing a script that sets an environment variable could crash.** A
+regression in 0.11.0: `--explain`, `--check` and `--approve` ended in an
+`UnboundLocalError` when the script had no variable or handler of its own.
+When it had one, the caution about putting a credential such as `GITHUB_TOKEN`
+in the environment was silently lost instead. Both are as they were in 0.10.0.
+
+**A relative pattern in a sandbox rule now works for frost's own files.**
+`sandbox may read "build/*"` refused `put file "build/notes.txt"`.
+
+**A sandboxed run on macOS leaves nothing behind.** Each one left a small
+profile in the temporary folder.
+
 ## 0.11.0 - 2026-12-24
 
 **Upgrade if you rely on a policy.** In 0.10.0 a policy could be walked around

@@ -796,9 +796,8 @@ frost --approve deploy.frost
 ```
 
 That writes `deploy.frost.approved`, a record of every capability the script
-has today: the programs it runs, **the hosts it reaches**, the files it reads,
-writes and deletes, the
-environment it touches, the secrets it reads and where they are released, and
+has today: the programs it runs, **what it hands them**, **the hosts it
+reaches**, the files it reads, writes and deletes, the environment it touches, the secrets it reads and where they are released, and
 how many names it builds at runtime. No line numbers, so moving a comment does
 not move the baseline.
 
@@ -858,11 +857,51 @@ scp-style `user@host:path`. A bare `example.com` is indistinguishable from a
 filename and is not guessed at, and a network command whose destination is not
 a literal is recorded as unknowable rather than omitted.
 
+#### What an approval says about arguments
+
+An approved `tar` that is now pointed at `~/.ssh` runs the same program and
+reaches nowhere new, so what a program is handed is recorded as well:
+
+```text
+REFUSED: it can now hand /Users/me/.ssh to tar
+```
+
+`--explain` lists the same things under *Hands these to programs*. Recorded,
+for each program:
+
+- **a path outside the script's folder**: one that starts with `/` or `~`, or
+  climbs out with `..`
+- **a path that usually holds credentials**, wherever it is: `.env`,
+  `deploy/id_rsa`
+- **the folder it works in**, when `in folder` names one of those
+- **every word**, when the words are themselves a program: `sh -c`,
+  `perl -e`, `find -exec`
+- **that something is built at runtime**, once for each program, when an
+  argument could turn out to be any path at all
+
+A path is recognised as `@path`, `--file=path`, `field=@path` and
+`file://path` too, and is followed through variables and handlers in the same
+file. A path given to an imported handler is recorded against that handler.
+
+Everything else can change without asking again: a commit message, a version,
+a flag, a URL on the same host, a file inside the project. That is a choice,
+and it has a cost. **An approval does not notice** a new flag (`git push` that
+becomes `git push --force`), a relative path inside the project, which reads
+like any other word, or a different value for an argument that was already
+built at runtime. Where one of those matters, say so in a policy, which can
+name it: `forbid running "git" with "--force"`.
+
+**Approvals recorded by frost 0.11 or earlier** say nothing about arguments. A
+script that hands its programs nothing on the list above carries on as before.
+One that hands over a path, or code, is refused until somebody reads it and
+approves it again, and the refusal says why. An argument built at runtime is
+not held against an old approval; `--against` notes that it was not compared.
+
 **What it is not.** A capability bound is not an intent check. A script
 allowed to run `git` can still push to the wrong remote, and a baseline that
-already includes `curl` and a readable config file will not object to one
-being sent to the other. This bounds what a script can reach, never whether
-reaching it was wise.
+already includes `curl` and a readable config file will not object to the
+contents of one being sent by the other. This bounds what a script can reach,
+never whether reaching it was wise.
 
 ### Streaming input
 
@@ -2250,6 +2289,11 @@ Runs these programs:
   find  at line 4   (no timeout)
   rm  at line 8   (no timeout)
 
+Hands these to programs:
+  /var/cache/build to find  at line 4
+  /var/cache/build to rm    at line 8
+  /var/cache to chmod       at line 13
+
 Writes these files:
   /etc/cleanup.state  at line 11
 
@@ -2266,8 +2310,8 @@ all. They fire on every script:
 
 | Severity | Examples |
 |---|---|
-| danger | `rm -rf`, delete with a wildcard, `sudo`, `chmod 777`, `dd`, writing or deleting under `/etc` `/usr` `/System`, reading `~/.ssh` `.env` `*.pem`, a shell escape via `sh -c`, a network fetch piped into an interpreter, and **secrets read followed by a network call** (the exfiltration pattern) |
-| caution | recursive delete, a network command with no timeout, a `try to run` whose result is never examined, a program name built at runtime |
+| danger | `rm -rf`, delete with a wildcard, `sudo`, `chmod 777`, `dd`, writing or deleting under `/etc` `/usr` `/System`, reading `~/.ssh` `.env` `*.pem`, handing one of those to a program that reaches the network, a shell escape via `sh -c`, a network fetch piped into an interpreter, and **secrets read followed by a network call** (the exfiltration pattern) |
+| caution | recursive delete, a network command with no timeout, a `try to run` whose result is never examined, a program name built at runtime, handing credentials to any other program |
 | note | any command that reaches the network, with the host named where it is a literal |
 
 The verdict is `clean`, `caution`, `dangerous`, or `blocked`, and `--explain`
@@ -2397,7 +2441,7 @@ nothing about what writing *is* permitted:
 
 ```policy
 sandbox may run "git", "make"
-sandbox may read "*"
+sandbox may read "src/*", "Makefile", ".git/*", "~/.gitconfig"
 sandbox may write "build/*", "/tmp/frost-*"
 sandbox may reach the network
 ```
@@ -2409,12 +2453,38 @@ frost --policy prod.policy --sandbox deploy.frost
 A path the analyser could not resolve is still confined, because the
 confinement never needed it resolved.
 
+##### What a program may read
+
+What the policy names, what it may write, and **the system's own files**: a
+program that cannot read its own libraries does not start. Nothing else. A
+home folder, and the keys in it, are out of reach unless a line names them, so
+`tar` handed `~/.ssh` finds nothing there to archive.
+
+A name covers what is inside it, `src` and `src/*` alike, and a pattern such
+as `src/*.txt` covers the files that match and not the ones beside them. `~`
+is the home folder of whoever runs the script. A link gets a program no
+further than what it points at.
+
+A policy with **no `sandbox may read` line allows no reads** beyond those,
+which is how frost has always treated its own. `sandbox may read "*"` lifts
+the limit, for a job that has nothing to hide from the programs it runs.
+
+The system's own files are `/usr`, `/bin`, `/sbin`, `/opt`, `/etc`, `/dev` and
+`/nix`, with `/System`, `/Library` and `/Applications` on macOS and `/lib*`
+and `/sys` on Linux. A project kept inside one of those is readable. The
+program files a `sandbox may run` line names are readable too, wherever they
+are installed; if one needs the rest of its folder, name that as well.
+
+When a program fails under a boundary like this, the hint says the sandbox may
+be why. The commonest cause is a settings file in the home folder, which
+`git` on macOS will not start without: `sandbox may read "~/.gitconfig"`.
+
 ##### Two enforcers, and the difference is real
 
 **Child processes are confined by the operating system**: `sandbox-exec` on
 macOS, `bubblewrap` on Linux. Once a program runs inside one, frost is not in
-the loop: the kernel refuses the write. That holds even if the program is
-hostile, even if frost has a bug.
+the loop: the kernel refuses the read or the write. That holds even if the
+program is hostile, even if frost has a bug.
 
 **frost's own file operations are confined by frost.** `put X into file
 (path)` never becomes a child process, so the check is a check in the
@@ -2439,9 +2509,19 @@ because somebody relies on it.
 
 **Platforms with no backend.** If a boundary is declared and cannot be
 enforced here, frost refuses to run. It does not warn and continue. Before
-each run it also executes a real confined command that tries to write outside
-its boundary, and refuses if that write succeeds: present is not the same as
-working.
+each run it also executes a real confined command that tries to read and write
+outside its boundary, and refuses if either succeeds: present is not the same
+as working. Limiting reads needs more of Linux than limiting writes does, and
+some containers do not allow it. There, a policy has to say
+`sandbox may read "*"` before frost will run it.
+
+**That a file exists.** On macOS a program can still learn whether a file is
+there and how large it is, and the names in the folder it starts in. It cannot
+open them. On Linux it sees none of that.
+
+**What another process does when asked.** The boundary holds a program and
+everything it starts. A service that was already running, such as a keychain
+or a container daemon, is outside it, and answers whoever may talk to it.
 
 **Anything a permitted program then does.** A sandbox that may run `git` may
 run every `git` subcommand. Confinement bounds the blast radius; it does not

@@ -3,6 +3,9 @@ This script runs curl, reaches the internet using curl, and reads 1 file (runtim
 Runs these programs:
   curl  at line 29
 
+Hands these to programs:
+  an argument built at runtime to curl  at line 29
+
 Reads these files:
   (path built at runtime)  at line 16
 

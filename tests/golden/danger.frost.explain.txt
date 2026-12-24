@@ -9,6 +9,11 @@ Runs these programs:
   rm     at line 12  (no timeout)
   sh     at line 26  (no timeout)
 
+Hands these to programs:
+  /var/cache/build to find  at line 8
+  /var/cache/build to rm    at line 12
+  /var/cache to chmod       at line 18
+
 Writes these files:
   /etc/cleanup.state  at line 15
 
