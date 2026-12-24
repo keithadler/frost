@@ -249,7 +249,7 @@ contract instead of trusted as a guess.</p>
 </tr>
 <tr>
 <td><strong><code>--sandbox</code></strong></td>
-<td>The kernel holds the boundary while the script runs, so a path the analyser <em>could not</em> resolve is confined anyway. Fails closed: where the boundary cannot be enforced, frost refuses to run rather than warning and continuing.</td>
+<td>The kernel holds the boundary while the script runs, so a path the analyser <em>could not</em> resolve is confined anyway, whether it is reading a file or writing one. Fails closed: where the boundary cannot be enforced, frost refuses to run rather than warning and continuing.</td>
 </tr>
 <tr>
 <td><strong><code>the run id</code></strong></td>
@@ -842,13 +842,16 @@ what is acceptable and a manifest a human approves at the end.</p>
 when it cannot know something. Once the script runs, an unknowable path is a
 real path. So the boundary is declared once and held at runtime:</p>
 <pre><code class="language-policy">sandbox may run &quot;git&quot;, &quot;make&quot;
-sandbox may read &quot;*&quot;
+sandbox may read &quot;src/*&quot;, &quot;Makefile&quot;, &quot;.git/*&quot;, &quot;~/.gitconfig&quot;
 sandbox may write &quot;build/*&quot;
 </code></pre>
 <pre><code class="language-bash">frost --policy prod.policy --sandbox deploy.frost
 </code></pre>
 <pre><code class="language-text">sh: /tmp/anywhere-else.txt: Operation not permitted
+tar: /Users/me/.ssh: Couldn't visit directory: Operation not permitted
 </code></pre>
+<p>A program may read what the policy names, what it may write, and the system's
+own files. Your home folder is not among them.</p>
 <p>Child processes are confined by the operating system, <code>sandbox-exec</code> on
 macOS, <code>bubblewrap</code> on Linux, so a path the analyser could not resolve is
 confined anyway. frost's own file operations are checked by frost, which is a
@@ -860,8 +863,8 @@ all-or-nothing, so <code>sandbox may reach "api.github.com"</code> is a parse er
 is declared but cannot be enforced here, <strong>frost refuses to run</strong> rather than
 warning and continuing, including when the backend is present but a live
 self-test shows it not actually confining.</p>
-<p>That self-test runs two controls, not one. A forbidden write must be refused
-<em>and</em> a permitted write must succeed. Checking only the first is the trap the
+<p>That self-test runs two controls, not one. A forbidden read or write must be
+refused <em>and</em> a permitted one must succeed. Checking only the first is the trap the
 feature is most likely to ship with: a sandbox that fails to start blocks the
 forbidden write too, so every "is it blocked?" assertion passes and the thing
 reports itself healthy while confining nothing. Both backends were caught by
@@ -1178,7 +1181,7 @@ frostlang/
     repl.py           the --try scratchpad
     cli.py            driver and error reporting
 examples/             runnable scripts
-tests/                2340 tests, python3 -m pytest tests/ -q
+tests/                2368 tests, python3 -m pytest tests/ -q
     gen.py            generates valid frost, for the property tests
     golden/           recorded --explain output for every example
 LANGUAGE.md           full reference and grammar
@@ -1195,7 +1198,7 @@ action.yml            the GitHub Action
 editors/              syntax highlighting
 </code></pre>
 <h2 id="guide-status">Status</h2>
-<p>Version 0.11.0. The language runs, the examples are real, and 2340 tests cover
+<p>Version 0.11.0. The language runs, the examples are real, and 2368 tests cover
 lexing, parsing, chunk semantics, pattern matching, timeouts, process
 execution, pipe failure, static analysis, policy enforcement, and the
 injection property.</p>
@@ -3286,7 +3289,7 @@ runs, an unknowable path is a real path.</p>
 a deny-list cannot become a sandbox, <code>forbid writing to "/etc/*"</code> says
 nothing about what writing <em>is</em> permitted:</p>
 <pre><code class="language-policy">sandbox may run &quot;git&quot;, &quot;make&quot;
-sandbox may read &quot;*&quot;
+sandbox may read &quot;src/*&quot;, &quot;Makefile&quot;, &quot;.git/*&quot;, &quot;~/.gitconfig&quot;
 sandbox may write &quot;build/*&quot;, &quot;/tmp/frost-*&quot;
 sandbox may reach the network
 </code></pre>
@@ -3294,11 +3297,31 @@ sandbox may reach the network
 </code></pre>
 <p>A path the analyser could not resolve is still confined, because the
 confinement never needed it resolved.</p>
+<h5>What a program may read</h5>
+<p>What the policy names, what it may write, and <strong>the system's own files</strong>: a
+program that cannot read its own libraries does not start. Nothing else. A
+home folder, and the keys in it, are out of reach unless a line names them, so
+<code>tar</code> handed <code>~/.ssh</code> finds nothing there to archive.</p>
+<p>A name covers what is inside it, <code>src</code> and <code>src/*</code> alike, and a pattern such
+as <code>src/*.txt</code> covers the files that match and not the ones beside them. <code>~</code>
+is the home folder of whoever runs the script. A link gets a program no
+further than what it points at.</p>
+<p>A policy with <strong>no <code>sandbox may read</code> line allows no reads</strong> beyond those,
+which is how frost has always treated its own. <code>sandbox may read "*"</code> lifts
+the limit, for a job that has nothing to hide from the programs it runs.</p>
+<p>The system's own files are <code>/usr</code>, <code>/bin</code>, <code>/sbin</code>, <code>/opt</code>, <code>/etc</code>, <code>/dev</code> and
+<code>/nix</code>, with <code>/System</code>, <code>/Library</code> and <code>/Applications</code> on macOS and <code>/lib*</code>
+and <code>/sys</code> on Linux. A project kept inside one of those is readable. The
+program files a <code>sandbox may run</code> line names are readable too, wherever they
+are installed; if one needs the rest of its folder, name that as well.</p>
+<p>When a program fails under a boundary like this, the hint says the sandbox may
+be why. The commonest cause is a settings file in the home folder, which
+<code>git</code> on macOS will not start without: <code>sandbox may read "~/.gitconfig"</code>.</p>
 <h5>Two enforcers, and the difference is real</h5>
 <p><strong>Child processes are confined by the operating system</strong>: <code>sandbox-exec</code> on
 macOS, <code>bubblewrap</code> on Linux. Once a program runs inside one, frost is not in
-the loop: the kernel refuses the write. That holds even if the program is
-hostile, even if frost has a bug.</p>
+the loop: the kernel refuses the read or the write. That holds even if the
+program is hostile, even if frost has a bug.</p>
 <p><strong>frost's own file operations are confined by frost.</strong> <code>put X into file
 (path)</code> never becomes a child process, so the check is a check in the
 interpreter, enforced by the same code being trusted to run the script at
@@ -3316,9 +3339,17 @@ under-enforced. A boundary that does not hold is worse than no boundary,
 because somebody relies on it.</p>
 <p><strong>Platforms with no backend.</strong> If a boundary is declared and cannot be
 enforced here, frost refuses to run. It does not warn and continue. Before
-each run it also executes a real confined command that tries to write outside
-its boundary, and refuses if that write succeeds: present is not the same as
-working.</p>
+each run it also executes a real confined command that tries to read and write
+outside its boundary, and refuses if either succeeds: present is not the same
+as working. Limiting reads needs more of Linux than limiting writes does, and
+some containers do not allow it. There, a policy has to say
+<code>sandbox may read "*"</code> before frost will run it.</p>
+<p><strong>That a file exists.</strong> On macOS a program can still learn whether a file is
+there and how large it is, and the names in the folder it starts in. It cannot
+open them. On Linux it sees none of that.</p>
+<p><strong>What another process does when asked.</strong> The boundary holds a program and
+everything it starts. A service that was already running, such as a keychain
+or a container daemon, is outside it, and answers whoever may talk to it.</p>
 <p><strong>Anything a permitted program then does.</strong> A sandbox that may run <code>git</code> may
 run every <code>git</code> subcommand. Confinement bounds the blast radius; it does not
 read intent.</p>

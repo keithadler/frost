@@ -376,6 +376,7 @@ def test_a_boundary_that_permits_the_network_needs_no_namespace(monkeypatch,
     monkeypatch.setattr(S, "network_isolation_works", lambda backend=None: False)
     boundary = Boundary()
     boundary.declared = True
+    boundary.reads = ["*"]
     boundary.network = True
     Sandbox(boundary, str(tmp_path), S.BACKEND_LINUX).close()      # no raise
 
@@ -392,7 +393,8 @@ def test_a_backend_that_does_not_confine_is_refused(monkeypatch, project,
     monkeypatch.setattr(module, "require_backend",
                         lambda: module.BACKEND_MACOS)
     monkeypatch.setattr(module, "self_test",
-                        lambda backend=None: (False, "deliberately broken"))
+                        lambda backend=None, limit_reads=True: (
+                            False, "deliberately broken"))
     from frostlang import session
 
     class Options:
@@ -605,3 +607,272 @@ def test_asking_whether_a_folder_outside_exists_is_a_refusal_with_a_line():
     with pytest.raises(FrostError) as refused:
         interp.run_program(parse('put "x"\nif "/etc" is a folder then put "y"\n'))
     assert refused.value.line == 2
+
+
+# ----------------------------------------------------- what a program reads
+#
+# `sandbox may read` bound frost and not the programs it started, so a policy
+# naming one folder still let `tar` archive ~/.ssh. These need the same pair
+# as writes do: a read that is refused, and one beside it that is not.
+
+@pytest.fixture
+def reading(project, tmp_path_factory):
+    """Run `cat` on a path under a policy, and say what came back."""
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    (elsewhere / "key").write_text("SECRET\n")
+    (project.root / "src").mkdir()
+    (project.root / "src" / "a.txt").write_text("inside\n")
+
+    def cat(path, *rules, program="cat"):
+        project("rules.policy", "\n".join([
+            f'sandbox may run "{program}", "sh"',
+            "sandbox may reach the network", *rules]) + "\n")
+        project("s.frost", f'try to run "{program}" with "{path}"\n'
+                           'put it\n')
+        return frost("--policy", "rules.policy", "--sandbox", "s.frost",
+                     cwd=str(project.root))[1]
+    cat.key = elsewhere / "key"
+    cat.root = project.root
+    return cat
+
+
+@needs_sandbox
+def test_a_program_cannot_read_outside_the_boundary(reading):
+    """Against the same policy, the file inside it can be."""
+    rule = 'sandbox may read "src/*"'
+    assert "SECRET" not in reading(reading.key, rule)
+    assert "inside" in reading("src/a.txt", rule)
+
+
+@needs_sandbox
+def test_the_same_read_succeeds_when_everything_may_be_read(reading):
+    """So the refusal above is the boundary and not a missing file."""
+    assert "SECRET" in reading(reading.key, 'sandbox may read "*"')
+
+
+@needs_sandbox
+def test_a_policy_that_names_no_reads_allows_none(reading):
+    """frost's own reads have always worked this way."""
+    assert "SECRET" not in reading(reading.key)
+    assert "inside" not in reading("src/a.txt")
+
+
+@needs_sandbox
+def test_naming_one_file_does_not_allow_the_one_beside_it(reading):
+    (reading.root / "src" / ".env").write_text("SECRET\n")
+    (reading.root / "src" / "b.md").write_text("SECRET\n")
+    for rule in ('sandbox may read "src/a.txt"', 'sandbox may read "src/*.txt"'):
+        assert "inside" in reading("src/a.txt", rule)
+        assert "SECRET" not in reading("src/.env", rule)
+        assert "SECRET" not in reading("src/b.md", rule)
+
+
+@needs_sandbox
+def test_a_link_gets_no_further_than_what_it_points_at(reading):
+    (reading.root / "src" / "link.txt").symlink_to(reading.key)
+    for rule in ('sandbox may read "src/*"', 'sandbox may read "src/*.txt"'):
+        assert "SECRET" not in reading("src/link.txt", rule)
+
+
+@needs_sandbox
+def test_what_a_program_may_write_it_may_read_back(reading):
+    (reading.root / "build" / "out.txt").write_text("inside\n")
+    assert "inside" in reading("build/out.txt", 'sandbox may write "build/*"')
+
+
+@needs_sandbox
+def test_a_link_planted_by_one_command_does_not_serve_the_next(
+        project, reading):
+    """The boundary names out.txt. The first command replaces it with a link
+    to a key, and the second reads the name it was allowed."""
+    (project.root / "build" / "out.txt").write_text("inside\n")
+    project("rules.policy", 'sandbox may run "sh", "cat"\n'
+                            'sandbox may read "build/out.txt"\n'
+                            'sandbox may write "build/*"\n'
+                            'sandbox may reach the network\n')
+    project("s.frost",
+            f'run "sh" with "-c", "ln -sf {reading.key} build/out.txt"\n'
+            'try to run "cat" with "build/out.txt"\nput it\n')
+    _, out, _ = frost("--policy", "rules.policy", "--sandbox", "s.frost",
+                      cwd=str(project.root))
+    assert (project.root / "build" / "out.txt").is_symlink()
+    assert "SECRET" not in out
+
+
+@needs_sandbox
+def test_a_forbidden_write_still_fails_loudly_when_reads_are_limited(
+        project, reading):
+    """On Linux the limited filesystem is built on an empty one. Writing to
+    that would succeed and vanish, which is worse than being refused."""
+    project("rules.policy", 'sandbox may run "sh"\n'
+                            'sandbox may read "src/*"\n'
+                            'sandbox may reach the network\n')
+    outside = reading.key.parent / "planted"
+    project("s.frost", f'try to run "sh" with "-c", "echo x > {outside}"\n'
+                       'put the result\n'
+                       'try to run "sh" with "-c", "echo x > /planted"\n'
+                       'put the result\n')
+    _, out, _ = frost("--policy", "rules.policy", "--sandbox", "s.frost",
+                      cwd=str(project.root))
+    assert "0" not in out.split()
+    assert not outside.exists()
+
+
+@needs_sandbox
+@pytest.mark.skipif(BACKEND != S.BACKEND_LINUX, reason="Linux backend")
+def test_another_process_is_not_a_way_back_to_the_real_filesystem(reading):
+    path = f"/proc/{os.getpid()}/root{reading.key}"
+    assert "SECRET" not in reading(path, 'sandbox may read "src/*"')
+
+
+@needs_sandbox
+def test_ordinary_programs_still_run_when_reads_are_limited(project, reading):
+    project("rules.policy", 'sandbox may run "sh", "sort", "awk", "date"\n'
+                            'sandbox may read "src/*"\n'
+                            'sandbox may reach the network\n')
+    project("s.frost", 'run "sort" with "src/a.txt"\nput it\n'
+                       'run "awk" with "{print $1}", "src/a.txt"\nput it\n'
+                       'run "date" with "+%Y"\nrun "sh" with "-c", "pwd"\n'
+                       'put it\n')
+    status, out, err = frost("--policy", "rules.policy", "--sandbox",
+                             "s.frost", cwd=str(project.root))
+    assert status == 0, err
+    assert out.split("\n")[:3] == ["inside", "inside",
+                                   os.path.realpath(project.root)]
+
+
+@pytest.mark.skipif(BACKEND != S.BACKEND_MACOS, reason="macOS backend")
+def test_a_run_leaves_no_profile_behind(project, tmp_path, monkeypatch):
+    """Every sandboxed run on a Mac used to leave one in the temp folder."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    project("rules.policy", POLICY)
+    project("s.frost", 'run "sh" with "-c", "echo hi"\n')
+    status, _, err = frost("--policy", "rules.policy", "--sandbox",
+                           "s.frost", cwd=str(tmp_path))
+    assert status == 0, err
+    assert list(scratch.iterdir()) == []
+
+
+@needs_sandbox
+def test_a_failure_says_the_sandbox_may_be_why(project, reading):
+    project("rules.policy", 'sandbox may run "cat"\nsandbox may read "src/*"\n'
+                            'sandbox may reach the network\n')
+    project("s.frost", f'run "cat" with "{reading.key}"\n')
+    _, _, err = frost("--policy", "rules.policy", "--sandbox", "s.frost",
+                      cwd=str(project.root))
+    assert "the sandbox may be why" in err
+    assert '"src/*"' in err
+
+
+@needs_sandbox
+def test_the_self_test_notices_reads_that_are_not_limited(monkeypatch):
+    real = Boundary.limits_reads
+    assert real.fget(Boundary())
+    monkeypatch.setattr(Boundary, "limits_reads", property(lambda self: False))
+    working, detail = self_test()
+    assert not working
+    assert "did not block a read" in detail
+
+
+def test_a_machine_that_cannot_limit_reads_is_refused(monkeypatch, tmp_path):
+    """Not quietly allowed to read everything, which is what it did before."""
+    monkeypatch.setattr(S, "read_limits_work", lambda backend=None: False)
+    boundary = Boundary()
+    boundary.declared = boundary.network = True
+    boundary.reads = ["src/*"]
+    with pytest.raises(SandboxError) as e:
+        Sandbox(boundary, str(tmp_path), S.BACKEND_LINUX)
+    assert "limit what programs read" in e.value.msg
+    assert 'may read "*"' in (e.value.hint or "")
+    boundary.reads = ["*"]
+    Sandbox(boundary, str(tmp_path), S.BACKEND_LINUX).close()      # no raise
+
+
+@pytest.mark.parametrize("reads, limited", [
+    ([], True), (["src/*"], True), (["./*"], True), (["/usr/*"], True),
+    (["*"], False), (["/*"], False), (["src/*", "*"], False),
+])
+def test_only_a_bare_star_lifts_the_limit_on_reading(reads, limited):
+    boundary = Boundary()
+    boundary.reads = reads
+    assert boundary.limits_reads is limited
+
+
+def test_the_bubblewrap_argv_starts_from_nothing_when_reads_are_limited(
+        tmp_path):
+    """Read on every platform, like the others: no bind of the whole disk, a
+    process namespace, and a root that refuses writes at the end."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.txt").write_text("x")
+    (tmp_path / "src" / "a.md").write_text("x")
+    root = os.path.realpath(tmp_path)
+    boundary = Boundary()
+    boundary.reads = ["src/*.txt"]
+    argv = S.bubblewrap_argv(boundary, root)
+    binds = [argv[i + 1] for i, a in enumerate(argv) if a == "--ro-bind"]
+    assert "/" not in binds and "/usr" in binds
+    assert f"{root}/src/a.txt" in binds
+    assert f"{root}/src" not in binds and f"{root}/src/a.md" not in binds
+    assert "--unshare-pid" in argv
+    assert argv[argv.index("--remount-ro") + 1] == "/"
+
+    boundary.reads = ["*"]
+    argv = S.bubblewrap_argv(boundary, root)
+    assert argv[1:4] == ["--ro-bind", "/", "/"]
+
+
+def test_a_pattern_that_matches_too_much_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(S, "MOST_MATCHES", 2)
+    for n in range(3):
+        (tmp_path / f"{n}.txt").write_text("x")
+    boundary = Boundary()
+    boundary.reads = ["*.txt"]
+    with pytest.raises(SandboxError) as e:
+        S.bubblewrap_argv(boundary, str(tmp_path))
+    assert "name the folder" in (e.value.hint or "")
+
+
+# frost's own reads and writes, compared as the kernel would compare them.
+
+def held(tmp_path, **allowed):
+    boundary = Boundary()
+    for key, patterns in allowed.items():
+        setattr(boundary, key, patterns)
+    guard = Sandbox.__new__(Sandbox)
+    guard.hold(boundary, str(tmp_path), S.BACKEND_NONE)
+    return guard
+
+
+def test_a_relative_pattern_allows_frosts_own_read(tmp_path):
+    """frost checks the full path, so `build/*` matched nothing at all."""
+    guard = held(tmp_path, reads=["build/*"], writes=["build/*"])
+    guard.check_read(str(tmp_path / "build" / "a.txt"), 1)
+    guard.check_write(str(tmp_path / "build" / "a.txt"), 1)
+
+
+@pytest.mark.parametrize("check, allowed", [
+    ("check_read", "reads"), ("check_write", "writes"),
+    ("check_delete", "deletes")])
+def test_stepping_out_of_a_folder_is_not_being_in_it(
+        tmp_path, check, allowed):
+    """`/work/build/../../key.txt` starts with `/work/build/`, and was read."""
+    (tmp_path / "build").mkdir()
+    guard = held(tmp_path, **{allowed: [f"{tmp_path}/build/*"]})
+    with pytest.raises(SandboxError):
+        getattr(guard, check)(f"{tmp_path}/build/../key.txt", 1)
+
+
+def test_frost_does_not_follow_a_link_out_of_the_boundary(tmp_path):
+    (tmp_path / "build").mkdir()
+    (tmp_path / "key.txt").write_text("SECRET")
+    link = tmp_path / "build" / "link"
+    link.symlink_to(tmp_path / "key.txt")
+    everything = [f"{tmp_path}/build/*"]
+    guard = held(tmp_path, reads=everything, writes=everything,
+                 deletes=everything)
+    for check in (guard.check_read, guard.check_write):
+        with pytest.raises(SandboxError):
+            check(str(link), 1)
+    guard.check_delete(str(link), 1)          # the link goes, not the key

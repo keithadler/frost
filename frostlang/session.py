@@ -115,7 +115,7 @@ def open_sandbox(
     except S.SandboxError as e:
         return None, f"{e.msg}\n  hint: {e.hint}"
 
-    working, detail = S.self_test()
+    working, detail = S.self_test(limit_reads=False)
     if not working:
         return None, (f"the sandbox backend is present but did not confine a "
                       f"test command: {detail}\n"
@@ -123,7 +123,10 @@ def open_sandbox(
                       f"hold is worse than none.")
 
     root = os.path.dirname(os.path.abspath(opts.script)) or "."
-    return S.Sandbox(boundary, root), None
+    try:
+        return S.Sandbox(boundary, root), None
+    except S.SandboxError as e:
+        return None, f"{e.msg}\n  hint: {e.hint}"
 
 
 def open_keystore(opts: argparse.Namespace) -> tuple[Keystore | None, str | None]:
