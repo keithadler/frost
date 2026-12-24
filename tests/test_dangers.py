@@ -1,5 +1,6 @@
 """The standing danger checks that apply with no policy at all."""
 
+import pytest
 from helpers import caps_for, dangers_for, example, titles
 
 from frostlang.audit import (
@@ -163,3 +164,21 @@ def test_a_computed_exit_status_beside_a_literal_one_is_described():
     summarise(caps)
     assert "status 3" in describe(caps)
     assert "status (built at runtime)" in describe(caps)
+
+
+# ------------------------------------------------- setting the environment
+
+def test_setting_an_ordinary_variable_is_audited_without_crashing():
+    """0.11.0 tested a name left over from an earlier loop here, so a script
+    with no variable of its own made every review of it a traceback."""
+    assert titles('put "x" into the environment variable "FOO"\n'
+                  'run "env"\n') == []
+
+
+@pytest.mark.parametrize("before", ["", 'put 1 into n\nput n\n'])
+def test_setting_a_credential_is_reported_whatever_came_before(before):
+    """And with a variable of its own the finding was tested against that
+    instead, so it never fired. Quieter than the crash, and worse."""
+    assert "Sets a credential in the environment (GITHUB_TOKEN)" in titles(
+        before + 'put "x" into the environment variable "GITHUB_TOKEN"\n'
+                 'run "env"\n')

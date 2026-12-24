@@ -2058,9 +2058,9 @@ def find_dangers(caps: Capabilities) -> list[Finding]:
                 "caution", "Sets an environment variable named at runtime",
                 "Which variable is set cannot be determined before the "
                 "script runs.", line))
-        elif name in SECRET_ENV:
+        elif variable in SECRET_ENV:
             out.append(Finding(
-                "caution", f"Sets a credential in the environment ({name})",
+                "caution", f"Sets a credential in the environment ({variable})",
                 "Every child process started afterwards inherits it.", line))
 
     for where, what, line in caps.secret_releases:

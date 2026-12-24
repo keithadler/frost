@@ -7,6 +7,16 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/), and
 frost follows [semantic versioning](https://semver.org/): before 1.0, a minor
 bump may change the language.
 
+## Unreleased
+
+### Fixed
+
+**Reviewing a script that sets an environment variable could crash.** A
+regression in 0.11.0: `--explain`, `--check` and `--approve` ended in an
+`UnboundLocalError` when the script had no variable or handler of its own.
+When it had one, the caution about putting a credential such as `GITHUB_TOKEN`
+in the environment was silently lost instead. Both are as they were in 0.10.0.
+
 ## 0.11.0 - 2026-12-24
 
 **Upgrade if you rely on a policy.** In 0.10.0 a policy could be walked around
