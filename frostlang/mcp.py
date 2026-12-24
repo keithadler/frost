@@ -41,16 +41,31 @@ enjoys, so the run loop writes frames and nothing else there.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import json
 import sys
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TextIO
 
 from . import diagnostics
-from .audit import (audit, check, describe, find_dangers, parse_policy,
-                    verdict, PolicyError)
-from .lexer import LexError
-from .parser import parse, ParseError
+from .audit import (
+    PolicyError,
+    audit,
+    check,
+    describe,
+    find_dangers,
+    parse_policy,
+    verdict,
+)
 from .interp import FrostError
+from .lexer import LexError
+from .parser import ParseError, parse
 from .whynot import explain_refusals
+
+if TYPE_CHECKING:
+    from . import ast as A
+
 
 PROTOCOL = "2025-06-18"
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -135,16 +150,18 @@ TOOLS = [
 ]
 
 
-def _text(body):
+def _text(body: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": body}]}
 
 
-def _failed(body):
+def _failed(body: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": body}], "isError": True}
 
 
-def _parse_or_report(source):
-    """(tree, error_result). Exactly one of the two is None.
+def _parse_or_report(
+        source: str,
+) -> list[A.Node] | dict[str, Any]:
+    """The tree, or the error result to answer with instead.
 
     LexError and ParseError are not FrostError, and catching only the latter
     sent the commonest failure of all through the generic handler: the agent
@@ -153,17 +170,17 @@ def _parse_or_report(source):
     first thing a model writes, so this is the path that matters most.
     """
     try:
-        return parse(source), None
+        return parse(source)
     except (FrostError, LexError, ParseError) as e:
         report = diagnostics.report(
             "<script>", [diagnostics.from_error(e, source)], False, 1)
-        return None, _failed(json.dumps(report, indent=2))
+        return _failed(json.dumps(report, indent=2))
 
 
-def tool_check(args):
-    tree, failure = _parse_or_report(args.get("source", ""))
-    if failure:
-        return failure
+def tool_check(args: dict[str, Any]) -> dict[str, Any]:
+    tree = _parse_or_report(args.get("source", ""))
+    if isinstance(tree, dict):
+        return tree
     caps = audit(tree)
     found = find_dangers(caps)
     return _text(json.dumps({
@@ -175,11 +192,11 @@ def tool_check(args):
     }, indent=2))
 
 
-def tool_explain(args):
+def tool_explain(args: dict[str, Any]) -> dict[str, Any]:
     source = args.get("source", "")
-    tree, failure = _parse_or_report(source)
-    if failure:
-        return failure
+    tree = _parse_or_report(source)
+    if isinstance(tree, dict):
+        return tree
     caps = audit(tree)
     found = find_dangers(caps)
     manifest = describe(caps)
@@ -191,10 +208,10 @@ def tool_explain(args):
     return _text(manifest)
 
 
-def tool_policy(args):
-    tree, failure = _parse_or_report(args.get("source", ""))
-    if failure:
-        return failure
+def tool_policy(args: dict[str, Any]) -> dict[str, Any]:
+    tree = _parse_or_report(args.get("source", ""))
+    if isinstance(tree, dict):
+        return tree
     try:
         rules = parse_policy(args.get("policy", ""))
     except PolicyError as e:
@@ -215,7 +232,7 @@ def tool_policy(args):
     return _text(json.dumps(body, indent=2))
 
 
-def tool_diff(args):
+def tool_diff(args: dict[str, Any]) -> dict[str, Any]:
     """The same comparison `frost diff` makes, on text instead of paths.
 
     Built from the capability sets directly rather than by calling the CLI
@@ -226,9 +243,9 @@ def tool_diff(args):
 
     sets = {}
     for name in ("before", "after"):
-        tree, failure = _parse_or_report(args.get(name, ""))
-        if failure:
-            return failure
+        tree = _parse_or_report(args.get(name, ""))
+        if isinstance(tree, dict):
+            return tree
         sets[name] = B.capability_set(audit(tree))
 
     gained = B.widenings(sets["before"], sets["after"])
@@ -243,12 +260,12 @@ def tool_diff(args):
     }, indent=2))
 
 
-def tool_grammar(args):
+def tool_grammar(args: dict[str, Any]) -> dict[str, Any]:
     from .context import model_context
     return _text(model_context())
 
 
-HANDLERS = {
+HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "frost_check": tool_check,
     "frost_explain": tool_explain,
     "frost_policy": tool_policy,
@@ -257,7 +274,7 @@ HANDLERS = {
 }
 
 
-def handle(message):
+def handle(message: dict[str, Any]) -> dict[str, Any] | None:
     """One request in, one response out, or None for a notification."""
     method = message.get("method")
     ident = message.get("id")
@@ -286,13 +303,13 @@ def handle(message):
 
     if method == "tools/call":
         name = params.get("name")
-        handler = HANDLERS.get(name)
+        handler = HANDLERS.get(name or "")
         if handler is None:
             return _error(ident, -32602, f"there is no tool named {name!r}")
         try:
             return {"jsonrpc": "2.0", "id": ident,
                     "result": handler(params.get("arguments") or {})}
-        except Exception as e:                      # noqa: BLE001
+        except Exception as e:
             # A tool that raises must answer with an error result rather than
             # killing the loop. The agent on the other end can act on "that
             # failed"; it can do nothing at all with a closed pipe.
@@ -304,17 +321,17 @@ def handle(message):
     return _error(ident, -32601, f"unknown method {method!r}")
 
 
-def _error(ident, code, message):
+def _error(ident: int | None, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": ident,
             "error": {"code": code, "message": message}}
 
 
-def _version():
+def _version() -> str:
     from . import __version__
     return __version__
 
 
-def serve(stdin=None, stdout=None):
+def serve(stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
     """Read framed requests until the stream ends. Returns an exit code."""
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -336,12 +353,12 @@ def serve(stdin=None, stdout=None):
                 for answer in answers:
                     _write(stdout, answer)
             continue
-        answer = handle(message)
-        if answer is not None:
-            _write(stdout, answer)
+        reply = handle(message)
+        if reply is not None:
+            _write(stdout, reply)
     return 0
 
 
-def _write(stream, payload):
+def _write(stream: TextIO, payload: dict[str, Any]) -> None:
     stream.write(json.dumps(payload) + "\n")
     stream.flush()

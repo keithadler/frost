@@ -39,7 +39,20 @@ than things they have to find by reading.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import hmac
+from collections.abc import Iterable
+from typing import Any, TypeAlias, TypeGuard
+
+# A frost value: text, a number, a yes/no, a list, a record, a Sealed, or
+# None for empty. The language is dynamically typed, so this is Any on
+# purpose. The name says "whatever the script computed" where a bare Any
+# would read as "nobody worked out the type".
+Value: TypeAlias = Any
+
+# (text, origin). An origin of None marks text that was never secret.
+Span: TypeAlias = tuple[str, str | None]
 
 REDACTED = "«secret {}»"
 REDACTED_ANONYMOUS = "«secret»"
@@ -56,24 +69,25 @@ class Sealed:
 
     __slots__ = ("_segments",)
 
-    def __init__(self, plaintext="", origin=None, segments=None):
+    def __init__(self, plaintext: str = "", origin: str | None = None,
+                 segments: Iterable[Span] | None = None) -> None:
         if segments is not None:
-            self._segments = list(segments)
+            self._segments: list[Span] = list(segments)
         else:
             text = plaintext if isinstance(plaintext, str) else str(plaintext)
             self._segments = [(text, origin if origin is not None else "")]
 
     # -- the only way out
 
-    def reveal(self):
+    def reveal(self) -> str:
         """The plaintext. Every call site is a boundary the auditor reports."""
         return "".join(text for text, _ in self._segments)
 
     # -- everything else redacts
 
     @property
-    def marker(self):
-        out = []
+    def marker(self) -> str:
+        out: list[str] = []
         for text, origin in self._segments:
             if origin is None:
                 out.append(text)
@@ -90,37 +104,37 @@ class Sealed:
         return "".join(out)
 
     @property
-    def origins(self):
+    def origins(self) -> list[str]:
         """Names of every secret contributing to this value, in order."""
-        seen = []
+        seen: list[str] = []
         for _, origin in self._segments:
             if origin is not None and origin not in seen:
                 seen.append(origin)
         return seen
 
     @property
-    def origin(self):
+    def origin(self) -> str:
         names = self.origins
         return names[0] if names else ""
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.marker
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         # Matters more than __str__: this is what lands in a traceback, a
         # pprint of the tree, or a debugger.
         return f"Sealed({', '.join(repr(o) for o in self.origins)})"
 
-    def __format__(self, spec):
+    def __format__(self, spec: str) -> str:
         return self.marker
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.reveal())
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         return bool(self.reveal())
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Constant time, so comparing a secret does not leak it by timing."""
         if isinstance(other, Sealed):
             return hmac.compare_digest(self.reveal(), other.reveal())
@@ -128,28 +142,28 @@ class Sealed:
             return hmac.compare_digest(self.reveal(), other)
         return NotImplemented
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         result = self.__eq__(other)
         return result if result is NotImplemented else not result
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         # Deliberately not the plaintext's hash: a hash table keyed on
         # secrets would be a way to test them for equality offline.
         return hash(("sealed", tuple(self.origins)))
 
     # -- combining
 
-    def joined(self, other, separator=""):
+    def joined(self, other: Value, separator: str = "") -> Sealed:
         """`self & other`, keeping which spans were secret."""
         return Sealed(segments=self._segments
                       + _spans(separator) + _spans(other))
 
-    def preceded_by(self, other, separator=""):
+    def preceded_by(self, other: Value, separator: str = "") -> Sealed:
         """`other & self`, keeping which spans were secret."""
         return Sealed(segments=_spans(other) + _spans(separator)
                       + self._segments)
 
-    def rewrap(self, plaintext):
+    def rewrap(self, plaintext: str) -> Sealed:
         """A value derived from this one: a chunk of it, a transform of it.
 
         The derived text no longer lines up with the original spans, so it is
@@ -159,7 +173,7 @@ class Sealed:
         return Sealed(plaintext, self.origin)
 
 
-def _spans(value):
+def _spans(value: Value) -> list[Span]:
     """A value as a list of (text, origin) spans."""
     if isinstance(value, Sealed):
         return list(value._segments)
@@ -168,16 +182,16 @@ def _spans(value):
     return [(value if isinstance(value, str) else _plain(value), None)]
 
 
-def _plain(value):
-    from .interp import to_text          # late: interp imports this module
+def _plain(value: Value) -> str:
+    from .interp import to_text  # late: interp imports this module
     return to_text(value)
 
 
-def is_sealed(value):
+def is_sealed(value: Value) -> TypeGuard[Sealed]:
     return isinstance(value, Sealed)
 
 
-def reveal(value):
+def reveal(value: Value) -> Value:
     """Plaintext of a sealed value, or the value unchanged.
 
     Call this only where a secret is genuinely leaving frost for a program.
@@ -186,7 +200,7 @@ def reveal(value):
     return value.reveal() if isinstance(value, Sealed) else value
 
 
-def seal_like(source, plaintext):
+def seal_like(source: Value, plaintext: Value) -> Value:
     """Seal `plaintext` with the same origin as `source`, if that was sealed.
 
     Used wherever a value is derived from another, so taint follows the data
@@ -195,11 +209,11 @@ def seal_like(source, plaintext):
     return source.rewrap(plaintext) if isinstance(source, Sealed) else plaintext
 
 
-def any_sealed(values):
+def any_sealed(values: Iterable[Value]) -> bool:
     return any(isinstance(v, Sealed) for v in values)
 
 
-def first_sealed(values):
+def first_sealed(values: Iterable[Value]) -> Sealed | None:
     for v in values:
         if isinstance(v, Sealed):
             return v

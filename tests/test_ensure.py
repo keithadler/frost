@@ -12,12 +12,10 @@ error that ended the script, because that error is what the reader needs.
 """
 
 import pytest
+from helpers import caps_for, err, out, run, run_failing
 
-from frostlang.parser import parse, ParseError
 from frostlang.interp import FrostError
-
-from helpers import out, run, err, run_failing, caps_for
-
+from frostlang.parser import ParseError, parse
 
 # ------------------------------------------------------------ registration
 

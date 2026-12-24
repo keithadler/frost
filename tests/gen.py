@@ -84,7 +84,7 @@ class Gen:
             return str(self.rng.randint(0, 500))
         if kind == 1:
             return f"{self.rng.randint(0, 50)}.{self.rng.randint(0, 99)}"
-        return '"%s"' % self.pick(TEXTS)
+        return f'"{self.pick(TEXTS)}"'
 
     def primary(self, depth):
         """Anything legal as a chunk source: no comparisons, no concatenation."""
@@ -111,38 +111,36 @@ class Gen:
         if choice == "env":
             return 'the environment variable "HOME"'
         if choice == "file":
-            return 'file "%s"' % self.pick(["a.txt", "notes.log", "in.csv"])
+            return 'file "{}"'.format(self.pick(["a.txt", "notes.log", "in.csv"]))
         if choice == "paren":
-            return "(%s)" % self.expression(depth - 1)
+            return f"({self.expression(depth - 1)})"
         if choice == "length":
-            return "the length of %s" % self.primary(depth - 1)
+            return f"the length of {self.primary(depth - 1)}"
         if choice == "empty_list":
             return "the empty list"
         if choice == "secret":
             form = self.rng.randrange(3)
             if form == 0:
-                return 'the secret "%s"' % self.pick(
-                    ["db password", "api token", "deploy/key"])
+                return 'the secret "{}"'.format(self.pick(
+                    ["db password", "api token", "deploy/key"]))
             if form == 1:
-                return 'the secret environment variable "%s"' % self.pick(
-                    ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"])
-            return 'the secret file "%s"' % self.pick(["id_rsa", ".netrc"])
+                return 'the secret environment variable "{}"'.format(self.pick(
+                    ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"]))
+            return 'the secret file "{}"'.format(self.pick(["id_rsa", ".netrc"]))
         if choice == "transform":
-            return "the %s %s" % (self.pick(TRANSFORMS),
-                                  self.primary(depth - 1))
+            return f"the {self.pick(TRANSFORMS)} {self.primary(depth - 1)}"
         if choice == "chunk_list":
-            return "the %s of %s" % (CHUNK_PLURALS[self.pick(CHUNK_NOUNS)],
-                                     self.primary(depth - 1))
+            noun = CHUNK_PLURALS[self.pick(CHUNK_NOUNS)]
+            return f"the {noun} of {self.primary(depth - 1)}"
         if choice == "func_call":
             name, arity = self.pick(self.handlers)
             if not arity:
-                return "the %s" % name
-            return "the %s of %s" % (
+                return f"the {name}"
+            return "the {} of {}".format(
                 name, ", ".join(self.primary(depth - 1) for _ in range(arity)))
         if choice == "count":
             noun = self.pick(CHUNK_NOUNS)
-            return "the number of %s in %s" % (
-                CHUNK_PLURALS[noun], self.primary(depth - 1))
+            return f"the number of {CHUNK_PLURALS[noun]} in {self.primary(depth - 1)}"
         return self.chunk(depth)
 
     def chunk(self, depth):
@@ -150,17 +148,17 @@ class Gen:
         source = self.primary(depth - 1)
         form = self.rng.randrange(5)
         if form == 0:
-            return "the %s %s of %s" % (self.pick(ORDINALS), noun, source)
+            return f"the {self.pick(ORDINALS)} {noun} of {source}"
         if form == 1:
-            return "the %s %s of %s" % (
+            return "the {} {} of {}".format(
                 self.pick(["last", "middle"]), noun, source)
         if form == 2:
-            return "%s %s of %s" % (self.pick(ORDINALS), noun, source)
+            return f"{self.pick(ORDINALS)} {noun} of {source}"
         if form == 3:
-            return "%s %d of %s" % (noun, self.rng.randint(1, 5), source)
+            return f"{noun} {self.rng.randint(1, 5)} of {source}"
         lo = self.rng.randint(1, 3)
-        return "%s %d to %d of %s" % (
-            CHUNK_PLURALS[noun], lo, lo + self.rng.randint(0, 3), source)
+        return (f"{CHUNK_PLURALS[noun]} {lo} to "
+                f"{lo + self.rng.randint(0, 3)} of {source}")
 
     def arithmetic(self, depth):
         left = self.primary(depth)
@@ -168,21 +166,21 @@ class Gen:
             # `/` and `^` are excluded: division by zero and huge powers are
             # runtime errors, not parse questions, and this feeds the runner.
             op = self.pick(["+", "-", "*"])
-            left = "%s %s %s" % (left, op, self.primary(depth))
+            left = f"{left} {op} {self.primary(depth)}"
         return left
 
     def expression(self, depth=2):
         depth = max(depth, 0)
         node = self.postfix(depth)
         for _ in range(self.rng.randint(0, 2)):
-            node = "%s %s %s" % (node, self.pick(["&", "&&"]),
+            node = "{} {} {}".format(node, self.pick(["&", "&&"]),
                                  self.postfix(depth))
         return node
 
     def postfix(self, depth):
         node = self.arithmetic(depth)
         for _ in range(self.rng.randint(0, 1)):
-            node = "%s %s by %s" % (node, self.pick(["split", "joined"]),
+            node = "{} {} by {}".format(node, self.pick(["split", "joined"]),
                                     self.pick(SEPARATORS))
         return node
 
@@ -190,28 +188,28 @@ class Gen:
         form = self.rng.randrange(8)
         left = self.primary(depth)
         if form == 0:
-            return "%s is %s" % (left, self.primary(depth))
+            return f"{left} is {self.primary(depth)}"
         if form == 1:
-            return "%s is not %s" % (left, self.primary(depth))
+            return f"{left} is not {self.primary(depth)}"
         if form == 2:
-            return "%s is greater than %s" % (left, self.primary(depth))
+            return f"{left} is greater than {self.primary(depth)}"
         if form == 3:
-            return "%s is less than %s" % (left, self.primary(depth))
+            return f"{left} is less than {self.primary(depth)}"
         if form == 4:
-            return "%s is empty" % left
+            return f"{left} is empty"
         if form == 5:
-            return "%s contains %s" % (left, self.literal())
+            return f"{left} contains {self.literal()}"
         if form == 6:
-            return '%s is like "%s"' % (left, self.pick(["*.tmp", "a*", "?x"]))
-        return "%s starts with %s" % (left, self.literal())
+            return '{} is like "{}"'.format(left, self.pick(["*.tmp", "a*", "?x"]))
+        return f"{left} starts with {self.literal()}"
 
     def boolean(self, depth=1):
         node = self.condition(depth)
         if self.maybe(0.25):
-            node = "%s %s %s" % (node, self.pick(["and", "or"]),
+            node = "{} {} {}".format(node, self.pick(["and", "or"]),
                                  self.condition(depth))
         if self.maybe(0.1):
-            node = "not (%s)" % node
+            node = f"not ({node})"
         return node
 
     # ---------------------------------------------------------- statements
@@ -236,29 +234,28 @@ class Gen:
         return getattr(self, "st_" + kind)(depth, in_loop)
 
     def st_put(self, depth, in_loop):
-        return ["put %s" % self.expression()]
+        return [f"put {self.expression()}"]
 
     def st_put_var(self, depth, in_loop):
         mode = self.pick(["into", "into", "into", "before", "after"])
         if mode == "into":
-            return ["put %s into %s" % (self.expression(), self.fresh_name())]
+            return [f"put {self.expression()} into {self.fresh_name()}"]
         # `before`/`after` read the target first, so it must already exist.
-        return ["put %s %s %s" % (self.expression(), mode, self.known_name())]
+        return [f"put {self.expression()} {mode} {self.known_name()}"]
 
     def st_put_global(self, depth, in_loop):
         # Globals must exist before they can be appended to, so this only
         # ever generates the creating form.
-        return ["put %s into the global %s" % (self.expression(),
-                                               self.fresh_name())]
+        return [f"put {self.expression()} into the global {self.fresh_name()}"]
 
     def st_put_env(self, depth, in_loop):
         mode = self.pick(["into", "after", "before"])
-        return ['put %s %s the environment variable "FROST_GEN_%d"' % (
-            self.expression(), mode, self.rng.randint(1, 5))]
+        return [f"put {self.expression()} {mode} the environment variable "
+                f'"FROST_GEN_{self.rng.randint(1, 5)}"']
 
     def st_put_folder(self, depth, in_loop):
-        return ['put "%s" into the current folder' % self.pick(
-            ["/tmp", "/var/tmp", "build"])]
+        return ['put "{}" into the current folder'.format(self.pick(
+            ["/tmp", "/var/tmp", "build"]))]
 
     def st_ensure(self, depth, in_loop):
         # A cleanup block cannot use loop control: it runs after the loop is
@@ -269,37 +266,37 @@ class Gen:
         return lines
 
     def st_put_stream(self, depth, in_loop):
-        return ["put %s into standard %s" % (
+        return ["put {} into standard {}".format(
             self.expression(), self.pick(["output", "error"]))]
 
     def st_put_file(self, depth, in_loop):
-        return ['put %s into file "%s"' % (
+        return ['put {} into file "{}"'.format(
             self.expression(), self.pick(["out.txt", "log/run.txt"]))]
 
     def st_arith(self, depth, in_loop):
         if not self.scope:
-            return ["put 0 into %s" % self.fresh_name()]
+            return [f"put 0 into {self.fresh_name()}"]
         target = self.known_name()
         op = self.pick(["add", "subtract", "multiply", "divide"])
         joiner = {"add": "to", "subtract": "from",
                   "multiply": "into", "divide": "into"}[op]
         amount = self.rng.randint(1, 9)          # never zero: no divide by zero
-        return ["%s %d %s %s" % (op, amount, joiner, target)]
+        return [f"{op} {amount} {joiner} {target}"]
 
     def st_run(self, depth, in_loop):
-        line = 'run "%s"' % self.pick(PROGRAMS)
+        line = f'run "{self.pick(PROGRAMS)}"'
         if self.maybe():
-            args = [('"%s"' % self.pick(FLAGS)) if self.maybe(0.7)
+            args = [(f'"{self.pick(FLAGS)}"') if self.maybe(0.7)
                     else self.known_name()
                     for _ in range(self.rng.randint(1, 3))]
             line += " with " + ", ".join(args)
         if self.maybe(0.25):
-            line += " reading %s" % self.primary(1)
+            line += f" reading {self.primary(1)}"
         if self.maybe(0.2):
-            line += ' in folder "%s"' % self.pick(["/tmp", "build", "src"])
+            line += ' in folder "{}"'.format(self.pick(["/tmp", "build", "src"]))
         if self.maybe(0.3):
-            line += " within %d %s" % (self.rng.randint(1, 60),
-                                       self.pick(TIME_UNITS))
+            line += (f" within {self.rng.randint(1, 60)} "
+                     f"{self.pick(TIME_UNITS)}")
         if self.maybe(0.15):
             line += " showing output"
         return [line]
@@ -310,24 +307,24 @@ class Gen:
     def st_pipe(self, depth, in_loop):
         head = "pipe"
         if self.maybe(0.25):
-            head += " reading %s" % self.primary(1)
+            head += f" reading {self.primary(1)}"
         if self.maybe(0.2):
-            head += ' in folder "%s"' % self.pick(["/tmp", "build"])
+            head += ' in folder "{}"'.format(self.pick(["/tmp", "build"]))
         if self.maybe(0.3):
-            head += " within %d %s" % (self.rng.randint(1, 60),
-                                       self.pick(TIME_UNITS))
+            head += (f" within {self.rng.randint(1, 60)} "
+                     f"{self.pick(TIME_UNITS)}")
         if self.maybe(0.3):
             head = "try to " + head
         stages = []
         for _ in range(self.rng.randint(2, 4)):
-            stage = 'run "%s"' % self.pick(PROGRAMS)
+            stage = f'run "{self.pick(PROGRAMS)}"'
             if self.maybe(0.6):
-                stage += ' with "%s"' % self.pick(FLAGS)
+                stage += f' with "{self.pick(FLAGS)}"'
             stages.append(stage)
         return [head] + self.indent(stages, 1) + ["end pipe"]
 
     def st_if(self, depth, in_loop):
-        lines = ["if %s then" % self.boolean()]
+        lines = [f"if {self.boolean()} then"]
         lines += self.indent(self.block(depth - 1, in_loop), 1)
         if self.maybe(0.4):
             lines.append("else")
@@ -336,7 +333,7 @@ class Gen:
         return lines
 
     def st_repeat_times(self, depth, in_loop):
-        lines = ["repeat %d times" % self.rng.randint(1, 4)]
+        lines = [f"repeat {self.rng.randint(1, 4)} times"]
         lines += self.indent(self.block(depth - 1, in_loop=True), 1)
         lines.append("end repeat")
         return lines
@@ -344,9 +341,9 @@ class Gen:
     def st_repeat_with(self, depth, in_loop):
         var = self.fresh_name()
         lo = self.rng.randint(1, 3)
-        head = "repeat with %s from %d to %d" % (var, lo, lo + 3)
+        head = f"repeat with {var} from {lo} to {lo + 3}"
         if self.maybe(0.3):
-            head += " by %d" % self.rng.choice([1, 2])
+            head += f" by {self.rng.choice([1, 2])}"
         lines = [head] + self.indent(self.block(depth - 1, in_loop=True), 1)
         lines.append("end repeat")
         return lines
@@ -354,9 +351,9 @@ class Gen:
     def st_repeat_each(self, depth, in_loop):
         noun = self.pick(CHUNK_NOUNS)
         var = self.fresh_name()
-        source = ('"%s"' % self.pick(TEXTS)) if self.safe \
+        source = (f'"{self.pick(TEXTS)}"') if self.safe \
             else self.primary(1)
-        lines = ["repeat for each %s in %s as %s" % (noun, source, var)]
+        lines = [f"repeat for each {noun} in {source} as {var}"]
         lines += self.indent(self.block(depth - 1, in_loop=True), 1)
         lines.append("end repeat")
         return lines
@@ -365,15 +362,15 @@ class Gen:
         return [self.pick(["exit", "next"]) + " repeat"]
 
     def st_delete(self, depth, in_loop):
-        return ['delete file "%s"' % self.pick(["tmp.txt", "old.log"])]
+        return ['delete file "{}"'.format(self.pick(["tmp.txt", "old.log"]))]
 
     def st_replace(self, depth, in_loop):
-        return ['replace "%s" with "%s" in %s' % (
+        return ['replace "{}" with "{}" in {}'.format(
             self.pick(["a", "\\\\d+", "x+"]), self.pick(["b", "N"]),
             self.known_name())]
 
     def st_quit(self, depth, in_loop):
-        return ["quit with status %d" % self.rng.randint(0, 3)]
+        return [f"quit with status {self.rng.randint(0, 3)}"]
 
     def st_call(self, depth, in_loop):
         name, arity = self.pick(self.handlers)
@@ -406,7 +403,7 @@ class Gen:
             # loop control cannot cross a handler boundary, hence in_loop=False
             body = self.block(depth - 1, in_loop=False)
             if self.maybe(0.5):
-                body.append("return %s" % self.expression(0))
+                body.append(f"return {self.expression(0)}")
         finally:
             self.scope = outer
 
@@ -419,7 +416,7 @@ class Gen:
         lines = []
         # Seed the scope so reads have something defined to find.
         for name in self.rng.sample(NAMES, 3):
-            lines.append('put "%s" into %s' % (self.pick(TEXTS), name))
+            lines.append(f'put "{self.pick(TEXTS)}" into {name}')
             self.scope.append(name)
         for _ in range(self.rng.randint(0, 2)):
             lines += self.handler(depth)

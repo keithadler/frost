@@ -17,12 +17,11 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import baseline as B
-from frostlang.parser import parse
 from frostlang.audit import audit
-
-from helpers import REPO
+from frostlang.parser import parse
 
 
 def frost(*args, cwd=None, timeout=60):
@@ -260,7 +259,7 @@ def test_the_same_host_on_a_different_path_is_not_a_widening():
 
 
 def test_a_host_is_recognised_in_several_shapes():
-    from frostlang.audit import hosts_in, Command
+    from frostlang.audit import Command, hosts_in
 
     def command(*args):
         return Command(program="curl", args=list(args), line=1, checked=True,
@@ -276,7 +275,7 @@ def test_a_filename_is_not_mistaken_for_a_host():
     """Sound rather than clever: a bare `report.example` is indistinguishable
     from a filename, and inventing hosts in a manifest people are meant to
     trust is worse than reporting none."""
-    from frostlang.audit import hosts_in, Command
+    from frostlang.audit import Command, hosts_in
     c = Command(program="curl", args=["report.example", "-o", "out.txt"],
                 line=1, checked=True, timeout=True)
     assert hosts_in(c) == []
@@ -452,7 +451,7 @@ def test_constant_sets_poison_the_same_things_constants_do():
 # ------------------------------------------------- per-host policy rules
 
 def check_policy(source, policy):
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     return check(caps_of(source), parse_policy(policy))
 
 
@@ -510,7 +509,7 @@ def test_a_host_rule_carries_its_comment_as_a_hint():
 
 
 def test_an_allow_list_with_no_hosts_is_refused():
-    from frostlang.audit import parse_policy, PolicyError
+    from frostlang.audit import PolicyError, parse_policy
     with pytest.raises(PolicyError) as e:
         parse_policy("require reaching only everything\n")
     assert "name the hosts in quotes" in str(e.value)
@@ -521,7 +520,7 @@ def test_a_per_host_sandbox_rule_is_still_refused():
     can reach, and the sandbox bounds what the process can reach, all or
     nothing. Blurring them would promise kernel enforcement that does not
     exist."""
-    from frostlang.audit import parse_policy, PolicyError
+    from frostlang.audit import PolicyError, parse_policy
     with pytest.raises(PolicyError) as e:
         parse_policy('sandbox may reach "api.github.com"\n')
     assert "cannot allow one host" in str(e.value)

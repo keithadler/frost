@@ -14,7 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from frostlang import __version__, cli          # noqa: E402
+from frostlang import __version__, options
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = os.path.join(REPO, "frost.1")
@@ -105,7 +105,7 @@ def escape(text):
 
 
 def render():
-    parser = cli.build_parser()
+    parser = options.build_parser()
     out = [HEAD.format(version=__version__)]
     for action in parser._actions:
         if not action.option_strings or action.help == "==SUPPRESS==":

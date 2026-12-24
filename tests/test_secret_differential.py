@@ -31,12 +31,10 @@ import os
 import sys
 
 import pytest
-
-from frostlang.parser import parse
-from frostlang.interp import Interpreter
-from frostlang.audit import audit
-
 from helpers import caps_for, needs_coreutils
+
+from frostlang.interp import Interpreter
+from frostlang.parser import parse
 
 PLAINTEXT = "s3cr3t-canary-value-8f2a"
 

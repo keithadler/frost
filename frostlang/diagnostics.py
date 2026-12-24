@@ -31,14 +31,21 @@ Confidence is deliberately three-valued and honest about it:
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any
 
-from .parser import parse, ParseError
-from .lexer import LexError
 from .audit import audit, find_dangers
+from .lexer import LexError
+from .parser import ParseError, parse
+
+if TYPE_CHECKING:
+    from .audit import Finding, PolicyFinding
+    from .interp import FrostError
+
 
 SCHEMA_VERSION = 1
 
@@ -58,7 +65,7 @@ class Repair:
     confidence: str = LIKELY
     why: str = ""
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, str | int]:
         return {"kind": self.kind, "line": self.line, "text": self.text,
                 "confidence": self.confidence, "why": self.why}
 
@@ -68,14 +75,14 @@ class Diagnostic:
     severity: str               # error | danger | caution | note
     code: str
     message: str
-    line: Optional[int] = None
-    column: Optional[int] = None
+    line: int | None = None
+    column: int | None = None
     source: str = ""
     hint: str = ""
-    repairs: List[Repair] = field(default_factory=list)
+    repairs: list[Repair] = field(default_factory=list)
 
-    def as_dict(self):
-        out = {"severity": self.severity, "code": self.code,
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"severity": self.severity, "code": self.code,
                "message": self.message}
         if self.line is not None:
             out["line"] = self.line
@@ -91,7 +98,7 @@ class Diagnostic:
 
 # ----------------------------------------------------------------- codes
 
-def slug(message):
+def slug(message: str) -> str:
     """A stable-ish code for an error that has not been given one.
 
     Derived from the message with the variable parts stripped, so
@@ -109,7 +116,8 @@ def slug(message):
     return "-".join(words[:4]) or "error"
 
 
-def line_and_column(source, offset):
+def line_and_column(source: str,
+                    offset: int | None) -> tuple[int | None, int | None]:
     """1-based line and column for a character offset."""
     if offset is None or offset < 0 or offset > len(source):
         return None, None
@@ -119,7 +127,7 @@ def line_and_column(source, offset):
     return line, column
 
 
-def source_line(source_lines, line):
+def source_line(source_lines: list[str], line: int) -> str:
     if line is not None and 0 < line <= len(source_lines):
         return source_lines[line - 1].rstrip()
     return ""
@@ -127,7 +135,8 @@ def source_line(source_lines, line):
 
 # --------------------------------------------------------------- repairs
 
-def nearest(name, candidates, limit=2):
+def nearest(name: str, candidates: list[str] | tuple[str, ...],
+            limit: int = 2) -> list[str]:
     """Names close enough to `name` to be worth suggesting."""
     if not name or not candidates:
         return []
@@ -135,21 +144,21 @@ def nearest(name, candidates, limit=2):
                                      cutoff=0.6)
 
 
-def indent_of(text):
+def indent_of(text: Any) -> Any:
     return text[:len(text) - len(text.lstrip())]
 
 
 RUN_LITERAL = re.compile(r'\brun\s+("(?:[^"\\\n]|\\.)*")', re.IGNORECASE)
 
 
-def replace_run_literal(text, suggestion):
+def replace_run_literal(text: str, suggestion: str) -> str | None:
     """`text` with the one `run "a b c"` that yields `suggestion` rewritten.
 
     None when no span on the line yields exactly that suggestion, since a
     repair that has to guess which one was meant is not a confident repair.
     """
-    from .parser import suggest_run
     from .lexer import tokenize
+    from .parser import suggest_run
     for found in RUN_LITERAL.finditer(text):
         try:
             value = tokenize(found.group(1))[0].value
@@ -160,7 +169,8 @@ def replace_run_literal(text, suggestion):
     return None
 
 
-def repairs_for(code, error, source_lines):
+def repairs_for(code: str, error: FrostError | LexError | ParseError,
+                source_lines: list[str]) -> list[Repair]:
     """Every repair we can justify for one error.
 
     Each branch corresponds to a place the front end already knew the answer.
@@ -168,9 +178,10 @@ def repairs_for(code, error, source_lines):
     offered, because a wrong repair costs an agent a whole round trip and
     teaches it the wrong grammar.
     """
-    line = getattr(error, "line", None)
+    line: Any = getattr(error, "line", None)
     text = source_line(source_lines, line)
     hint = getattr(error, "hint", "") or ""
+    wanted: Any = getattr(error, "subject", None)
     out = []
 
     if code == "run-takes-a-program-name":
@@ -214,7 +225,6 @@ def repairs_for(code, error, source_lines):
                               "a global is written 'the global <name>'"))
 
     elif code == "no-handler-named":
-        wanted = getattr(error, "subject", None)
         for candidate in nearest(wanted, getattr(error, "candidates", ())):
             out.append(Repair(
                 "replace-line", line,
@@ -222,7 +232,6 @@ def repairs_for(code, error, source_lines):
                 GUESS, f"there is a handler named {candidate!r}"))
 
     elif code == "no-such-field":
-        wanted = getattr(error, "subject", None)
         for candidate in nearest(wanted, getattr(error, "candidates", ())):
             out.append(Repair(
                 "replace-line", line,
@@ -231,7 +240,6 @@ def repairs_for(code, error, source_lines):
                 GUESS, f"the shape declares a field named {candidate!r}"))
 
     elif code == "unknown-capability":
-        wanted = getattr(error, "subject", None)
         for candidate in nearest(wanted, getattr(error, "candidates", ())):
             out.append(Repair(
                 "replace-line", line,
@@ -239,7 +247,6 @@ def repairs_for(code, error, source_lines):
                 GUESS, f"a module may {candidate}"))
 
     elif code == "no-variable-named":
-        wanted = getattr(error, "subject", None)
         for candidate in nearest(wanted, getattr(error, "candidates", ())):
             out.append(Repair(
                 "replace-line", line,
@@ -269,12 +276,13 @@ def repairs_for(code, error, source_lines):
 
 # ------------------------------------------------------------ conversion
 
-def from_error(error, source, kind="error"):
+def from_error(error: FrostError | LexError | ParseError, source: str,
+               kind: str = "error") -> Diagnostic:
     """A Diagnostic from a LexError, ParseError or FrostError."""
     source_lines = source.split("\n")
     code = getattr(error, "code", None) or slug(getattr(error, "msg",
                                                         str(error)))
-    line = getattr(error, "line", None)
+    line: Any = getattr(error, "line", None)
     column = getattr(error, "column", None)
     if column is None:
         _, column = line_and_column(source, getattr(error, "offset", None))
@@ -290,7 +298,7 @@ def from_error(error, source, kind="error"):
     )
 
 
-def from_finding(finding, source):
+def from_finding(finding: Finding, source: str) -> Diagnostic:
     """A Diagnostic from an audit finding."""
     source_lines = source.split("\n")
     return Diagnostic(
@@ -303,7 +311,7 @@ def from_finding(finding, source):
     )
 
 
-def from_policy_finding(finding, source):
+def from_policy_finding(finding: PolicyFinding, source: str) -> Diagnostic:
     """A Diagnostic from a policy violation.
 
     The hint is the rule's own trailing comment where the author wrote one.
@@ -325,7 +333,9 @@ def from_policy_finding(finding, source):
 
 # -------------------------------------------------------------- reporting
 
-def report(script, diagnostics, ok, exit_status, extra=None):
+def report(script: str, diagnostics: list[Diagnostic], ok: bool,
+           exit_status: int,
+           extra: dict[str, str | int] | None = None) -> dict[str, Any]:
     """The whole answer, in one object an agent can branch on."""
     payload = {
         "schema": SCHEMA_VERSION,
@@ -341,7 +351,8 @@ def report(script, diagnostics, ok, exit_status, extra=None):
 
 # --------------------------------------------------------------- repairing
 
-def apply_repairs(source, diagnostics, minimum=HIGH):
+def apply_repairs(source: str, diagnostics: list[Diagnostic],
+                  minimum: str = HIGH) -> tuple[str, list[Repair]]:
     """Apply every repair at or above `minimum`. Returns (text, applied).
 
     Back to front, so earlier line numbers stay valid. One repair per line,
@@ -388,7 +399,7 @@ def apply_repairs(source, diagnostics, minimum=HIGH):
 MAX_REPAIR_PASSES = 10
 
 
-def collect_diagnostics(script, source):
+def collect_diagnostics(script: str | None, source: str) -> list[Diagnostic]:
     """Every diagnostic frost can produce for this source, without running."""
     try:
         tree = parse(source)
@@ -398,7 +409,7 @@ def collect_diagnostics(script, source):
             for f in find_dangers(audit(tree))]
 
 
-def first_error_line(source):
+def first_error_line(source: str) -> int | None:
     """Where the parser gives up, or None if it does not."""
     try:
         parse(source)
@@ -407,7 +418,7 @@ def first_error_line(source):
         return e.line or 0
 
 
-def repair_until_stuck(source):
+def repair_until_stuck(source: str) -> tuple[str, list[Repair]]:
     """Apply repairs until nothing is left that frost is sure about.
 
     One pass is not enough. A recursive-descent parser stops at the first

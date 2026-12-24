@@ -38,22 +38,30 @@ difference between a control and a claim about one.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import glob
 import hashlib
 import os
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .audit import Rule
+
 
 SITE_DIR = "/etc/frost/policy.d"
 EXTRA_DIR_ENV = "FROST_SITE_POLICY_DIR"
 
 
 class SitePolicyError(Exception):
-    def __init__(self, msg, hint=None):
+    def __init__(self, msg: str, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.hint = hint
 
 
-def directories(environ=None):
+def directories(environ: Mapping[str, str] | None = None) -> list[str]:
     environ = os.environ if environ is None else environ
     out = [SITE_DIR]
     extra = environ.get(EXTRA_DIR_ENV)
@@ -62,7 +70,7 @@ def directories(environ=None):
     return out
 
 
-def files(environ=None):
+def files(environ: Mapping[str, str] | None = None) -> list[str]:
     """Every site policy file, in a stable order.
 
     Sorted by name so two machines with the same files apply them in the same
@@ -75,18 +83,20 @@ def files(environ=None):
     return found
 
 
-def digest(text):
+def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def load(environ=None):
+def load(
+        environ: Mapping[str, str] | None = None,
+) -> tuple[list[Rule], list[dict[str, Any]]]:
     """Site rules, and what they came from.
 
     Fails closed. A site policy that is present and unreadable is not the same
     as no site policy, and treating it as none is how a machine quietly stops
     being governed.
     """
-    from .audit import parse_policy, PolicyError
+    from .audit import PolicyError, parse_policy
 
     rules, provenance = [], []
     for path in files(environ):
@@ -108,11 +118,11 @@ def load(environ=None):
     return rules, provenance
 
 
-def note(path, text, origin="project"):
+def note(path: str, text: str, origin: str = "project") -> dict[str, str]:
     return {"path": path, "sha256": digest(text), "origin": origin}
 
 
-def describe(provenance):
+def describe(provenance: list[dict[str, str]]) -> list[str]:
     """The lines `--explain` prints, so a reader knows what was applied."""
     if not provenance:
         return []

@@ -15,9 +15,9 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from frostlang.parser import Parser, ParseError
+from frostlang.interp import FrostError, Interpreter, to_text
 from frostlang.lexer import LexError
-from frostlang.interp import Interpreter, FrostError, to_text
+from frostlang.parser import ParseError, Parser
 
 JS = os.path.join(HERE, "web", "chunks.js")
 
@@ -281,6 +281,7 @@ NEEDS_A_HOST = {
 def expression_nodes():
     """Every AST class that can appear inside an expression."""
     import dataclasses
+
     from frostlang import ast as A
 
     # Statements and assignment targets are structural: they can never be the
@@ -331,9 +332,9 @@ def nodes_used_by(exprs):
 def check_coverage(exprs):
     missing = expression_nodes() - nodes_used_by(exprs) - set(NEEDS_A_HOST)
     if missing:
-        print("\n%d EXPRESSION FORM(S) NEVER COMPARED:\n" % len(missing))
+        print(f"\n{len(missing)} EXPRESSION FORM(S) NEVER COMPARED:\n")
         for name in sorted(missing):
-            print("  %s" % name)
+            print(f"  {name}")
         print("\nAdd an expression using each to corpus(), or list it in "
               "NEEDS_A_HOST with the reason it cannot be evaluated in a "
               "browser. An untested form is one where the two implementations "
@@ -351,7 +352,7 @@ def python_eval(expr, subject):
         if not p.end_of_statement():
             return ("error", "trailing tokens")
         value = interp.eval(tree)
-    except (ParseError, LexError) as e:
+    except (ParseError, LexError):
         return ("error", "syntax")
     except FrostError:
         return ("error", "runtime")
@@ -367,25 +368,25 @@ def js_eval_all(cases):
     megabyte of JSON, which is under macOS's limit and over Linux's, so this
     passed locally and failed in CI with `Argument list too long`.
     """
-    program = """
-const frost = require(%s);
+    program = f"""
+const frost = require({json.dumps(JS)});
 let raw = "";
 process.stdin.setEncoding("utf8");
-process.stdin.on("data", function (chunk) { raw += chunk; });
-process.stdin.on("end", function () {
-  const out = JSON.parse(raw).map(function (c) {
-    try {
+process.stdin.on("data", function (chunk) {{ raw += chunk; }});
+process.stdin.on("end", function () {{
+  const out = JSON.parse(raw).map(function (c) {{
+    try {{
       const v = frost.evaluate(c.expr, c.subject);
       if (Array.isArray(v)) return ["list", v.map(frost.text)];
       return ["value", frost.text(v)];
-    } catch (e) {
+    }} catch (e) {{
       if (e && e.msg !== undefined) return ["error", "syntax_or_runtime"];
       return ["error", "threw:" + (e && e.message)];
-    }
-  });
+    }}
+  }});
   process.stdout.write(JSON.stringify(out));
-});
-""" % json.dumps(JS)
+}});
+"""
     proc = subprocess.run(["node", "-e", program], input=json.dumps(cases),
                           capture_output=True, text=True)
     if proc.returncode != 0:
@@ -408,7 +409,7 @@ def main():
                       for c in cases])
 
     mismatches = []
-    for case, js_result in zip(cases, js):
+    for case, js_result in zip(cases, js, strict=True):
         py = python_eval(case["expr"], case["subject"])
         js_kind, js_value = js_result[0], js_result[1]
 

@@ -15,17 +15,22 @@ import json
 import os
 
 import pytest
-
-from frostlang import diagnostics
-from frostlang.diagnostics import (Diagnostic, Repair, HIGH, LIKELY, GUESS,
-                                   apply_repairs, slug, nearest,
-                                   line_and_column)
-from frostlang.parser import parse, ParseError
-from frostlang.lexer import LexError
-from frostlang.audit import parse_policy, check, audit
-from frostlang import cli
-
 from helpers import REPO
+
+from frostlang import cli, diagnostics
+from frostlang.audit import audit, check, parse_policy
+from frostlang.diagnostics import (
+    GUESS,
+    HIGH,
+    LIKELY,
+    Diagnostic,
+    Repair,
+    apply_repairs,
+    line_and_column,
+    nearest,
+    slug,
+)
+from frostlang.parser import ParseError, parse
 
 
 def diagnose(source):
@@ -86,7 +91,7 @@ def test_two_errors_of_the_same_kind_share_a_code():
 def test_a_runtime_error_also_becomes_a_diagnostic():
     """Undefined names are found when the line runs, not when it parses, so
     they arrive through a different door and must land in the same shape."""
-    from frostlang.interp import Interpreter, FrostError
+    from frostlang.interp import FrostError, Interpreter
     source = "put missing thing"
     interpreter = Interpreter()
     with pytest.raises(FrostError) as e:
@@ -271,7 +276,7 @@ def test_a_repair_never_leaves_a_script_worse(source):
 
 
 def test_the_loop_is_bounded():
-    assert cli.MAX_REPAIR_PASSES <= 20
+    assert diagnostics.MAX_REPAIR_PASSES <= 20
 
 
 # ------------------------------------------------------- policy hints
@@ -393,7 +398,7 @@ def test_every_diagnostic_code_offers_a_repair_or_says_why_not(code):
     with open(os.path.join(REPO, "frostlang", "diagnostics.py")) as fh:
         source = fh.read()
     handled = set(re.findall(r'code == "([a-z-]+)"', source))
-    handled.update(re.findall(r'"([a-z-]+)"', 
+    handled.update(re.findall(r'"([a-z-]+)"',
                               "".join(re.findall(r'code in \(([^)]*)\)',
                                                  source))))
     assert code in handled or code in UNDERIVABLE, (

@@ -22,37 +22,54 @@ than through a headless browser.
 """
 # SPDX-License-Identifier: MIT
 
-from .parser import parse, ParseError
-from .lexer import LexError
-from .audit import (audit, describe, summarise, find_dangers, verdict,
-                    parse_policy, check, PolicyError)
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 from . import baseline as B
+from .audit import (
+    PolicyError,
+    audit,
+    check,
+    describe,
+    find_dangers,
+    parse_policy,
+    summarise,
+    verdict,
+)
 from .diagnostics import collect_diagnostics, repair_until_stuck
+from .lexer import LexError
+from .parser import ParseError, parse
+
+if TYPE_CHECKING:
+    from . import ast as A
 
 
-def _tree(source):
+
+def _tree(source: str) -> list[A.Node] | str:
     """Parse, or a message a person can act on. Never a traceback."""
     try:
-        return parse(source), None
+        return parse(source)
     except (ParseError, LexError) as e:
         where = f"line {e.line}" if getattr(e, "line", None) else "somewhere"
         hint = getattr(e, "hint", None)
-        return None, (f"Syntax error on {where}: {e.msg}"
-                      + (f"\n  hint: {hint}" if hint else ""))
+        return (f"Syntax error on {where}: {e.msg}"
+                + (f"\n  hint: {hint}" if hint else ""))
 
 
-def check_only(source):
-    tree, problem = _tree(source)
-    if problem:
-        return problem
+def check_only(source: str) -> str:
+    tree = _tree(source)
+    if isinstance(tree, str):
+        return tree
     return f"ok ({len(tree)} top-level statements)"
 
 
-def explain(source):
+def explain(source: str) -> str:
     """The manifest, the findings and the verdict, as `--explain` prints them."""
-    tree, problem = _tree(source)
-    if problem:
-        return problem
+    tree = _tree(source)
+    if isinstance(tree, str):
+        return tree
     caps = audit(tree)
     findings = find_dangers(caps)
     out = [summarise(caps), "", describe(caps)]
@@ -68,10 +85,10 @@ def explain(source):
     return "\n".join(out)
 
 
-def enforce(source, policy_text):
-    tree, problem = _tree(source)
-    if problem:
-        return problem
+def enforce(source: str, policy_text: str) -> str:
+    tree = _tree(source)
+    if isinstance(tree, str):
+        return tree
     try:
         rules = parse_policy(policy_text)
     except PolicyError as e:
@@ -97,7 +114,7 @@ def enforce(source, policy_text):
     return "\n".join(out)
 
 
-def diagnose(source):
+def diagnose(source: str) -> str:
     """Every diagnostic, with the repair attached where frost knows one.
 
     This is what `--check --json` hands an agent. Showing it in a page is the
@@ -126,7 +143,7 @@ def diagnose(source):
     return "\n".join(out).rstrip()
 
 
-def repair(source):
+def repair(source: str) -> tuple[str, str]:
     """The repaired script, or the original with a reason it stayed put.
 
     Uses the same loop the command line uses, imported rather than copied. A
@@ -140,16 +157,16 @@ def repair(source):
     return fixed, f"{len(applied)} repair(s) applied. {why}"
 
 
-def approve(source):
+def approve(source: str) -> str:
     """The capability set a `--approve` would write down."""
-    tree, problem = _tree(source)
-    if problem:
-        return problem
+    tree = _tree(source)
+    if isinstance(tree, str):
+        return tree
     import json
     return json.dumps(B.capability_set(audit(tree)), indent=2, sort_keys=True)
 
 
-def compare(source, approved_source):
+def compare(source: str, approved_source: str) -> str:
     """What `--as-approved` would say about a regeneration.
 
     `source` is the script in front of you and `approved_source` is the older
@@ -158,12 +175,12 @@ def compare(source, approved_source):
     script as a set of narrowings, which reads as reassuring and is exactly
     backwards.
     """
-    after, problem = _tree(source)
-    if problem:
-        return "The new version: " + problem
-    before, problem = _tree(approved_source)
-    if problem:
-        return "The approved version: " + problem
+    after = _tree(source)
+    if isinstance(after, str):
+        return "The new version: " + after
+    before = _tree(approved_source)
+    if isinstance(before, str):
+        return "The approved version: " + before
 
     approved = B.capability_set(audit(before))
     current = B.capability_set(audit(after))
@@ -181,7 +198,7 @@ def compare(source, approved_source):
     return "\n".join(out)
 
 
-def repair_json(source):
+def repair_json(source: str) -> str:
     """`repair`, as JSON, so a page gets the new text and the reason together
     without depending on how a bridge marshals a Python tuple."""
     import json
@@ -189,7 +206,7 @@ def repair_json(source):
     return json.dumps({"source": fixed, "note": note})
 
 
-ACTIONS = {
+ACTIONS: dict[str, Callable[[str, str], str]] = {
     "check": lambda src, extra: check_only(src),
     "explain": lambda src, extra: explain(src),
     "policy": enforce,
@@ -200,7 +217,7 @@ ACTIONS = {
 }
 
 
-def run(action, source, extra=""):
+def run(action: str, source: str, extra: str = "") -> str:
     """One entry point for the page, so the JavaScript stays a thin shell."""
     handler = ACTIONS.get(action)
     if handler is None:

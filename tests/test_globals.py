@@ -13,12 +13,10 @@ named "global total".
 """
 
 import pytest
-
-from frostlang.parser import parse, ParseError
-from frostlang.interp import FrostError
-
 from helpers import out, run
 
+from frostlang.interp import FrostError
+from frostlang.parser import ParseError, parse
 
 # ----------------------------------------------------------------- reading
 

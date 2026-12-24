@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61"]
+# 77 is the first setuptools that understands `license` as an SPDX string.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +8,7 @@ name = "frostlang"
 version = "0.10.0"
 description = "A readable, safe scripting language that turns English into shell commands"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Keith Adler" }]
@@ -19,9 +20,16 @@ classifiers = [
     "Operating System :: MacOS",
     "Operating System :: POSIX",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Interpreters",
     "Topic :: System :: Shells",
     "Topic :: Security",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
@@ -40,11 +48,17 @@ dev = [
     "jsonschema>=4",
     # For .pre-commit-hooks.yaml and action.yml.
     "pyyaml>=6",
+    "ruff>=0.17",
+    "mypy>=2.5",
+    "types-Markdown",
+    "types-PyYAML",
 ]
 
 [project.urls]
 Homepage = "https://github.com/keithadler/frost"
-Documentation = "https://github.com/keithadler/frost/blob/main/LANGUAGE.md"
+Documentation = "https://github.com/keithadler/frost/blob/master/LANGUAGE.md"
+Changelog = "https://github.com/keithadler/frost/blob/master/CHANGELOG.md"
+Issues = "https://github.com/keithadler/frost/issues"
 
 [project.scripts]
 frost = "frostlang.cli:main"
@@ -52,8 +66,46 @@ frost = "frostlang.cli:main"
 [tool.setuptools]
 packages = ["frostlang"]
 
+[tool.setuptools.package-data]
+# Tells a type checker that the annotations are meant to be read.
+frostlang = ["py.typed"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Anything that shells out to real programs or drives the CLI as a
 # subprocess is slower than the rest; `-m "not slow"` skips them.
 markers = ["slow: shells out to real programs"]
+
+[tool.ruff]
+line-length = 88
+extend-exclude = ["site"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "PIE", "SIM", "FURB", "PERF", "RUF"]
+ignore = [
+    # The error path is a sentence for a person. `from None` on every one of
+    # them would be noise; nobody reads the chained traceback.
+    "B904",
+    # Prose in this repository uses real punctuation on purpose.
+    "RUF001", "RUF002", "RUF003",
+    # `[*a, b]` over `a + [b]` is taste, not correctness.
+    "RUF005",
+    # A loop with a comment beside each step beats one long comprehension.
+    "PERF401",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A test names what it unpacks so the assertion reads as a sentence, whether or
+# not it goes on to use every name.
+"tests/*" = ["B007", "B023", "E402", "E731", "E741", "RUF012", "RUF015", "RUF059", "SIM115", "SIM117"]
+# Each tool puts the checkout on sys.path before importing it, and the page
+# builders carry whole lines of HTML and CSS.
+"tools/*" = ["E402", "E501"]
+
+[tool.mypy]
+files = ["frostlang"]
+python_version = "3.11"
+strict = true
+# frost is dynamically typed, so evaluating an expression yields `Value`, which
+# is Any on purpose. Narrowing it on every return would say nothing new.
+warn_return_any = false

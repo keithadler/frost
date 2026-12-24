@@ -6,10 +6,9 @@ import subprocess
 import time as _time
 
 import pytest
+from helpers import needs_coreutils, needs_sleep, out, run
 
 from frostlang.interp import FrostError
-
-from helpers import out, run, needs_sleep, needs_coreutils
 
 
 @needs_sleep
@@ -64,7 +63,6 @@ def test_pipe_timeout_interrupts_and_reaps():
 @needs_sleep
 def test_no_orphan_processes_after_a_timeout():
     """Killed children must be reaped, not left running in the background."""
-    import subprocess
     before = subprocess.run(["pgrep", "-c", "sleep"], capture_output=True,
                             text=True).stdout.strip() or "0"
     run('try to run "sleep" with "30" within 200 milliseconds')

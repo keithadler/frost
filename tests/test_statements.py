@@ -1,10 +1,9 @@
 """Statements: put, arithmetic, if, repeat, quit, handlers."""
 
 import pytest
+from helpers import out, run
 
 from frostlang.interp import FrostError
-
-from helpers import out, run
 
 
 def test_put_before_and_after():

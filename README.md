@@ -2,7 +2,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/frostlang)](https://pypi.org/project/frostlang/)
 [![CI](https://github.com/keithadler/frost/actions/workflows/ci.yml/badge.svg)](https://github.com/keithadler/frost/actions/workflows/ci.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **A shell scripting language for the era when machines write the scripts and
@@ -830,7 +830,7 @@ things, both refused, alongside a health check and a log analyzer that pass.
 
 ## Install
 
-Requires Python 3.10+. No dependencies.
+Requires Python 3.11+. No dependencies.
 
 ```bash
 pip install frostlang
@@ -867,7 +867,7 @@ chmod +x report.frost
 
 ## Try it in 30 seconds
 
-No dependencies beyond Python 3.10. Paste this whole block:
+No dependencies beyond Python 3.11. Paste this whole block:
 
 ```bash
 git clone https://github.com/keithadler/frost.git && cd frost
@@ -1175,7 +1175,7 @@ editors/              syntax highlighting
 
 ## Status
 
-Version 0.10.0. The language runs, the examples are real, and 2329 tests cover
+Version 0.10.0. The language runs, the examples are real, and 2337 tests cover
 lexing, parsing, chunk semantics, pattern matching, timeouts, process
 execution, pipe failure, static analysis, policy enforcement, and the
 injection property.

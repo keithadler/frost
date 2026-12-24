@@ -14,7 +14,7 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from frostlang.parser import HARD_WORDS, CHUNK_SINGULAR, CHUNK_PLURAL, ORDINALS
+from frostlang.parser import CHUNK_PLURAL, CHUNK_SINGULAR, HARD_WORDS, ORDINALS
 
 OUT = os.path.join(HERE, "play.html")
 
@@ -25,7 +25,7 @@ BROWSER_MODULES = ["__init__", "lexer", "ast", "parser", "audit", "interp",
                    "sealed", "structured", "diagnostics", "modules",
                    "program_audit", "baseline", "journal", "runid", "browser"]
 
-PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"
+PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"
 
 # Samples are read off disk rather than pasted here, so the demo cannot drift
 # from the examples the test suite already runs, formats and audits.
@@ -510,95 +510,101 @@ should not be doing.</p>
 </section>
 
 <script>
-(function () {
-  var SRC = __PYSOURCES__, SAMPLES = __SAMPLES__, POLICY = __POLICY__;
-  var py = null, current = SAMPLES[0];
-  var $ = function (id) { return document.getElementById(id); };
+(() => {
+  const SRC = __PYSOURCES__, SAMPLES = __SAMPLES__, POLICY = __POLICY__;
+  const $ = (id) => document.getElementById(id);
+  const picker = $('samples');
+  let py = null;
+  let current = SAMPLES[0];
 
-  var picker = $('samples');
-  SAMPLES.forEach(function (s, i) {
-    var b = document.createElement('button');
-    b.textContent = s.title;
-    b.className = 'chip';
-    b.onclick = function () { load(i); };
-    picker.appendChild(b);
-  });
+  /* What each button would be on a command line. */
+  const COMMANDS = {
+    check: 'frost --check FILE',
+    explain: 'frost --explain FILE',
+    policy: 'frost --policy production.policy FILE',
+    approve: 'frost --approve FILE',
+    compare: 'frost FILE          (with FILE.approved beside it)',
+    diagnose: 'frost --check --json FILE',
+    repair: 'frost --repair --write FILE',
+  };
 
-  function load(i) {
-    current = SAMPLES[i];
-    $('rsrc').value = current.source;
-    $('blurb').textContent = current.file + ': ' + current.blurb;
-    $('advice').textContent = current['try'] || '';
-    $('approvedwrap').hidden = !current.approved;
-    if (current.approved) $('rapp').value = current.approved;
-    Array.prototype.forEach.call(picker.children, function (b, n) {
-      b.classList.toggle('on', n === i);
-    });
-    $('rout').textContent = current.approved
+  for (const sample of SAMPLES) {
+    const chip = document.createElement('button');
+    chip.textContent = sample.title;
+    chip.className = 'chip';
+    chip.addEventListener('click', () => load(sample, chip));
+    picker.append(chip);
+  }
+
+  function load(sample, chip) {
+    current = sample;
+    $('rsrc').value = sample.source;
+    $('blurb').textContent = `${sample.file}: ${sample.blurb}`;
+    $('advice').textContent = sample.try ?? '';
+    $('approvedwrap').hidden = !sample.approved;
+    if (sample.approved) $('rapp').value = sample.approved;
+    for (const other of picker.children)
+      other.classList.toggle('on', other === chip);
+    $('rout').textContent = sample.approved
       ? 'Press --as-approved to compare the two versions.'
       : 'Press a button.';
   }
 
-  $('boot').onclick = async function () {
-    var btn = $('boot'), state = $('bootstate');
+  $('boot').addEventListener('click', async () => {
+    const btn = $('boot'), state = $('bootstate');
     btn.disabled = true;
     state.textContent = ' downloading CPython…';
     try {
       py = await loadPyodide();
       py.FS.mkdir('/frostlang');
-      Object.keys(SRC).forEach(function (n) {
-        py.FS.writeFile('/frostlang/' + n, SRC[n]);
-      });
+      for (const [name, source] of Object.entries(SRC))
+        py.FS.writeFile(`/frostlang/${name}`, source);
       py.runPython("import sys\nsys.path.insert(0, '/')\n" +
                    "from frostlang.browser import run\nimport frostlang\n");
-      state.textContent = ' frost ' + py.runPython('frostlang.__version__') +
-                          ' is running in this page';
+      const version = py.runPython('frostlang.__version__');
+      state.textContent = ` frost ${version} is running in this page`;
       btn.hidden = true;
       $('realui').hidden = false;
-      load(0);
+      load(SAMPLES[0], picker.firstElementChild);
     } catch (e) {
-      state.textContent = ' could not load: ' + e +
-        '. This needs one download from a CDN; everything else on this page ' +
-        'works offline.';
+      state.textContent = ` could not load: ${e}. This needs one download ` +
+        'from a CDN; everything else on this page works offline.';
       btn.disabled = false;
     }
-  };
-
-  document.querySelectorAll('.acts button').forEach(function (b) {
-    b.onclick = function () {
-      var act = b.getAttribute('data-act');
-      var extra = act === 'compare' ? $('rapp').value : $('rpol').value;
-      if (act === 'compare' && !$('rapp').value.trim()) {
-        $('rout').textContent =
-          'Paste the version you approved earlier into the box above, or pick ' +
-          'the poisoned regeneration sample.';
-        return;
-      }
-      var cmd = {
-        check: 'frost --check FILE',
-        explain: 'frost --explain FILE',
-        policy: 'frost --policy production.policy FILE',
-        approve: 'frost --approve FILE',
-        compare: 'frost FILE          (with FILE.approved beside it)',
-        diagnose: 'frost --check --json FILE',
-        repair: 'frost --repair --write FILE'
-      }[act];
-      $('asif').textContent = 'the same as running:  ' +
-        cmd.replace('FILE', current.file);
-      var f = py.globals.get('run');
-      var answer;
-      try { answer = f(act, $('rsrc').value, extra); }
-      finally { f.destroy(); }
-      if (act === 'repair') {
-        var r = JSON.parse(answer);
-        $('rsrc').value = r.source;
-        $('rout').textContent = r.note +
-          '\n\nThe script above has been rewritten. Press --check to see.';
-        return;
-      }
-      $('rout').textContent = answer;
-    };
   });
+
+  /* `run` crosses the bridge as a proxy, which Python cannot collect until
+     it is told to. */
+  function ask(act, source, extra) {
+    const run = py.globals.get('run');
+    try { return run(act, source, extra); }
+    finally { run.destroy(); }
+  }
+
+  function press(act) {
+    const comparing = act === 'compare';
+    if (comparing && !$('rapp').value.trim()) {
+      $('rout').textContent =
+        'Paste the version you approved earlier into the box above, or pick ' +
+        'the poisoned regeneration sample.';
+      return;
+    }
+    $('asif').textContent = 'the same as running:  ' +
+      COMMANDS[act].replace('FILE', current.file);
+    const answer = ask(act, $('rsrc').value,
+                       $(comparing ? 'rapp' : 'rpol').value);
+    if (act !== 'repair') {
+      $('rout').textContent = answer;
+      return;
+    }
+    const repaired = JSON.parse(answer);
+    $('rsrc').value = repaired.source;
+    $('rout').textContent = repaired.note +
+      '\n\nThe script above has been rewritten. Press --check to see.';
+  }
+
+  for (const button of document.querySelectorAll('.acts button'))
+    button.addEventListener('click', () => press(button.dataset.act));
 
   $('rpol').value = POLICY;
 })();

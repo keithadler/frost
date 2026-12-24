@@ -30,16 +30,28 @@ file boundary only where data does: through the arguments of a handler call.
 """
 # SPDX-License-Identifier: MIT
 
-import dataclasses
+from __future__ import annotations
 
+import dataclasses
 import fnmatch
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import TYPE_CHECKING
 
 from . import ast as A
-from .audit import (Capabilities, Auditor, audit, collect_handlers,
-                    secret_sources, tainted_names, Finding, literal)
 from . import modules as M
+from .audit import (
+    Capabilities,
+    Command,
+    Finding,
+    audit,
+    names_in,
+    secret_sources,
+    tainted_names,
+)
+
+if TYPE_CHECKING:
+    from .modules import Ceiling, Program
+
 
 
 @dataclass
@@ -48,10 +60,10 @@ class FileCapabilities:
     path: str
     caps: Capabilities
     # (importer, line) chain from the entry script. Empty for the entry.
-    via: List[tuple] = field(default_factory=list)
+    via: list[tuple[str, int]] = field(default_factory=list)
 
     @property
-    def arrival(self):
+    def arrival(self) -> str:
         if not self.via:
             return ""
         importer, line = self.via[-1]
@@ -61,16 +73,16 @@ class FileCapabilities:
 @dataclass
 class ProgramCapabilities:
     """Every file's capabilities, plus one merged view for the old consumers."""
-    files: List[FileCapabilities] = field(default_factory=list)
+    files: list[FileCapabilities] = field(default_factory=list)
     merged: Capabilities = field(default_factory=Capabilities)
 
-    def by_path(self, path):
+    def by_path(self, path: str) -> FileCapabilities | None:
         for entry in self.files:
             if entry.path == path:
                 return entry
         return None
 
-    def origin_of_command(self, command):
+    def origin_of_command(self, command: Command) -> FileCapabilities | None:
         for entry in self.files:
             if any(c is command for c in entry.caps.commands):
                 return entry
@@ -79,7 +91,8 @@ class ProgramCapabilities:
 
 # ------------------------------------------------------------------ taint
 
-def cross_file_taint(program, tables):
+def cross_file_taint(program: Program,
+                     tables: dict[str, dict[str, A.HandlerDef]]) -> dict[str, set[str]]:
     """Per-file tainted names, propagated across handler calls only.
 
     A secret leaves its file exactly where data does: as an argument to a
@@ -93,27 +106,14 @@ def cross_file_taint(program, tables):
     tainted = {path: tainted_names(module.tree)
                for path, module in program.modules.items()}
 
-    def calls_in(node, out):
-        if isinstance(node, list):
-            for item in node:
-                calls_in(item, out)
-            return
-        if isinstance(node, (A.Call, A.FuncCall)):
-            out.append(node)
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    calls_in(value, out)
-
     home = M.owning_file(program)
 
     for _ in range(len(program.modules) + 2):        # to a fixed point
         grew = False
         for path, module in program.modules.items():
-            calls = []
-            calls_in(module.tree, calls)
-            for call in calls:
+            for call in A.walk(module.tree):
+                if not isinstance(call, (A.Call, A.FuncCall)):
+                    continue
                 handler = tables[path].get(call.name)
                 if handler is None:
                     continue
@@ -121,7 +121,7 @@ def cross_file_taint(program, tables):
                 if callee is None:
                     continue
                 carries = any(
-                    secret_sources(arg) or _names(arg) & tainted[path]
+                    secret_sources(arg) or names_in(arg) & tainted[path]
                     for arg in call.args)
                 if not carries:
                     continue
@@ -134,29 +134,9 @@ def cross_file_taint(program, tables):
     return tainted
 
 
-def _names(node):
-    found = set()
-
-    def walk(n):
-        if isinstance(n, list):
-            for item in n:
-                walk(item)
-            return
-        if isinstance(n, (A.Var, A.GlobalRef)):
-            found.add(n.name)
-        if hasattr(n, "__dataclass_fields__"):
-            for value in vars(n).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value)
-
-    walk(node)
-    return found
-
-
 # ------------------------------------------------------------- the audit
 
-def merge(into, other):
+def merge(into: Capabilities, other: Capabilities) -> Capabilities:
     """Combine one file's capabilities into the running total.
 
     Derived from the dataclass rather than a hand-written list of field
@@ -179,7 +159,7 @@ def merge(into, other):
     return into
 
 
-def audit_program(program):
+def audit_program(program: Program) -> ProgramCapabilities:
     """Capabilities over the transitive closure, attributed to their file."""
     tables = M.handler_tables(program)
     tainted = cross_file_taint(program, tables)
@@ -195,11 +175,12 @@ def audit_program(program):
     return result
 
 
-def _shortest_import_chain(program, path):
+def _shortest_import_chain(program: Program,
+                           path: str) -> list[tuple[str, int]]:
     """How the entry script reaches `path`, as (importer, line) steps."""
     if path == program.entry:
         return []
-    queue = [(program.entry, [])]
+    queue: list[tuple[str, list[tuple[str, int]]]] = [(program.entry, [])]
     seen = {program.entry}
     while queue:
         current, chain = queue.pop(0)
@@ -215,13 +196,15 @@ def _shortest_import_chain(program, path):
 
 # ---------------------------------------------------------- the ceiling
 
-def _allowed(subject, patterns):
+def _allowed(subject: str | None, patterns: list[str]) -> bool:
     if subject is None:
         return False                      # unknowable is never within a limit
     return any(fnmatch.fnmatchcase(subject, p) for p in patterns)
 
 
-def check_ceiling(path, caps, ceiling, line, importer, through=None):
+def check_ceiling(path: str, caps: Capabilities, ceiling: Ceiling | None,
+                  line: int, importer: str,
+                  through: str | None = None) -> list[Finding]:
     """Everything a module does that its import did not allow.
 
     Default-deny: with no `which may`, a module may compute and nothing else.
@@ -236,7 +219,7 @@ def check_ceiling(path, caps, ceiling, line, importer, through=None):
     ceiling = ceiling or M.Ceiling()
     out = []
 
-    def refuse(what, detail, at):
+    def refuse(what: str, detail: str, at: int) -> None:
         reached = (f" {path} is reached through {through}."
                    if through and through != path else "")
         out.append(Finding(
@@ -253,7 +236,7 @@ def check_ceiling(path, caps, ceiling, line, importer, through=None):
                    "The module runs it, but the import does not allow it.",
                    command.line)
 
-    for kind, entries, patterns, verb in (
+    for _kind, entries, patterns, verb in (
             ("read", caps.reads, ceiling.reads, "read"),
             ("write", caps.writes, ceiling.writes, "write to"),
             ("delete", caps.deletes, ceiling.deletes, "delete")):
@@ -270,7 +253,7 @@ def check_ceiling(path, caps, ceiling, line, importer, through=None):
                    "The module sets it, and every child process started "
                    "afterwards inherits it.", at)
 
-    for name, source, at in caps.secret_reads:
+    for name, _source, at in caps.secret_reads:
         if not _allowed(name, ceiling.secrets):
             refuse(f"read the secret {name or '(named at runtime)'}",
                    "The module reads a credential the import did not grant.",
@@ -284,7 +267,8 @@ def check_ceiling(path, caps, ceiling, line, importer, through=None):
     return out
 
 
-def _reachable(program, path, seen=None):
+def _reachable(program: Program, path: str,
+               seen: set[str] | None = None) -> set[str]:
     """`path` and everything reachable from it. The graph is a DAG, so this
     terminates; cycles are refused when the program is loaded."""
     seen = set() if seen is None else seen
@@ -296,7 +280,8 @@ def _reachable(program, path, seen=None):
     return seen
 
 
-def check_all_ceilings(program, program_caps):
+def check_all_ceilings(program: Program,
+                       program_caps: ProgramCapabilities) -> list[Finding]:
     """Every ceiling violation in the program, in file order.
 
     A ceiling constrains the whole subtree an import pulls in, not just the
@@ -321,7 +306,8 @@ def check_all_ceilings(program, program_caps):
 
 # ------------------------------------------------------------- provenance
 
-def describe_program(program, program_caps):
+def describe_program(program: Program,
+                     program_caps: ProgramCapabilities) -> str:
     """The manifest, with each capability attributed to where it came from.
 
     A capability that arrived through an import has to say so. Otherwise a

@@ -12,14 +12,13 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO, out, run_failing
 
 from frostlang import cli
 from frostlang.diagnostics import collect_diagnostics, repair_until_stuck
 from frostlang.formatter import format_source
 from frostlang.lexer import LexError, tokenize
 from frostlang.parser import ParseError, parse
-
-from helpers import REPO, out, run_failing
 
 
 def frost(*args, cwd=None, env=None, stdin=None, timeout=60):
@@ -350,8 +349,9 @@ def test_the_run_hint_quotes_each_argument_the_way_the_lexer_reads_it():
 # a policy exists to stop.
 
 def refusals(src, policy):
-    from frostlang.audit import check, parse_policy
     from helpers import caps_for
+
+    from frostlang.audit import check, parse_policy
     return [f.what for f in check(caps_for(src), parse_policy(policy))
             if f.severity == "forbid"]
 
@@ -428,7 +428,7 @@ def test_option_values_are_not_mistaken_for_destinations():
 
 
 def test_the_runtime_check_refuses_a_destination_it_cannot_read():
-    from frostlang.interp import Interpreter, FrostError
+    from frostlang.interp import FrostError, Interpreter
     interp = Interpreter(argv=[])
     interp.host_rules = ([], ["api.github.com"])
     interp.check_hosts(["curl", "-o", "out.json",

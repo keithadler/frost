@@ -13,12 +13,11 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
-from frostlang.audit import audit, parse_policy, check
+from frostlang.audit import audit, check, parse_policy
 from frostlang.parser import parse
 from frostlang.whynot import explain_refusals
-
-from helpers import REPO
 
 
 def frost(*args, cwd=None, timeout=60):
@@ -279,3 +278,18 @@ def test_a_destination_built_at_runtime_gets_an_honest_non_answer():
     assert "built at runtime" in report
     assert "change:" not in report.split("effect:")[0].split("allows:")[0] \
         or "no allow-list can cover it" in report
+
+
+@pytest.mark.parametrize("policy, text, wanted", [
+    ("require at most 1 command\n", 'run "a"\nrun "b"\n',
+     "at most 2 commands"),
+    ("require at least 1 cleanup\n", 'put "x"\n',
+     "at least 0 cleanups"),
+])
+def test_a_refused_count_says_the_number_it_would_take(policy, text, wanted):
+    """It printed `at most <built-in method count of PolicyFinding object>`:
+    the finding is a tuple, and every tuple has a `count`."""
+    rules = parse_policy(policy)
+    advice = explain_refusals(check(audit(parse(text)), rules), rules)
+    assert "built-in" not in advice
+    assert wanted.split()[2] in advice

@@ -23,11 +23,10 @@ import os
 import re
 
 import pytest
+from helpers import REPO
 
 from frostlang import browser
 from frostlang.audit import parse_policy
-
-from helpers import REPO
 
 PLAY = os.path.join(REPO, "play.html")
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
@@ -37,8 +36,8 @@ def embedded():
     """The JSON blobs the builder wrote into the page."""
     with open(PLAY) as fh:
         page = fh.read()
-    sources = re.search(r"var SRC = (\{.*?\}), SAMPLES = (\[.*?\]), "
-                        r"POLICY = (\".*?\");", page, re.S)
+    sources = re.search(r"const SRC = (\{.*?\}), SAMPLES = (\[.*?\]), "
+                        r"POLICY = (\".*?\");", page, re.DOTALL)
     assert sources, "the page no longer carries its embedded payload"
     return (json.loads(sources.group(1)), json.loads(sources.group(2)),
             json.loads(sources.group(3)))
@@ -65,7 +64,7 @@ def test_each_embedded_module_matches_the_file_on_disk(name):
 
 def test_the_embedded_policy_is_the_shipped_one():
     with open(os.path.join(REPO, "examples", "production.policy")) as fh:
-        assert POLICY == fh.read()
+        assert fh.read() == POLICY
     assert parse_policy(POLICY), "the page ships a policy that does not parse"
 
 

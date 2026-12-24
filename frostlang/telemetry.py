@@ -37,24 +37,36 @@ useful and the 4kb is not.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
+import contextlib
 import datetime
 import hashlib
 import json
 import os
+import sys
 import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TextIO
+
+if TYPE_CHECKING:
+    from .audit import Capabilities
+    from .journal import Effect, Journal
+
 
 SCHEMA = 1
 
 
-def _now():
-    return datetime.datetime.now(datetime.timezone.utc).strftime(
+def _now() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime(
         "%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class Sink:
     """Where events go. One line per event, flushed as it happens."""
 
-    def __init__(self, stream, run_id="", script="", scrub=None):
+    def __init__(self, stream: TextIO, run_id: str = "", script: str = "",
+                 scrub: Any = None) -> None:
         self.stream = stream
         self.run_id = run_id
         self.script = script
@@ -63,11 +75,11 @@ class Sink:
         # the building more often than a recording does, so this matters more.
         self.secrets = dict(scrub or {})
 
-    def note_secret(self, name, plaintext):
+    def note_secret(self, name: str, plaintext: str) -> None:
         if plaintext:
             self.secrets[plaintext] = name
 
-    def _clean(self, value):
+    def _clean(self, value: Any) -> Any:
         if isinstance(value, str):
             for plaintext, name in self.secrets.items():
                 if plaintext and plaintext in value:
@@ -79,7 +91,7 @@ class Sink:
             return [self._clean(v) for v in value]
         return value
 
-    def emit(self, event, **fields):
+    def emit(self, event: str, **fields: Any) -> None:
         self.seq += 1
         payload = {
             "schema": SCHEMA,
@@ -97,12 +109,13 @@ class Sink:
             json.dumps(payload, sort_keys=False, ensure_ascii=False) + "\n")
         self.stream.flush()
 
-    def close(self):
-        if hasattr(self.stream, "close") and self.stream not in (None,):
-            try:
-                self.stream.close()
-            except Exception:                     # pragma: no cover
-                pass
+    def close(self) -> None:
+        # `--events -` borrows standard error, and whatever frost still has to
+        # say after the run goes there too. Only close what was opened here.
+        if self.stream in (sys.stderr, sys.stdout):
+            return
+        with contextlib.suppress(Exception):
+            self.stream.close()
 
 
 class OtelSink(Sink):
@@ -126,23 +139,24 @@ class OtelSink(Sink):
     one.
     """
 
-    def __init__(self, stream, run_id="", script="", scrub=None, version="0"):
+    def __init__(self, stream: TextIO, run_id: str = "", script: str = "",
+                 scrub: Any = None, version: str = "0") -> None:
         super().__init__(stream, run_id, script, scrub)
         self.version = version
-        self.spans = []
-        self.pending = []      # the argv of the command now running
-        self.root = None
+        self.spans: list[dict[str, Any]] = []
+        self.pending: list[str] = []      # the argv of the command now running
+        self.root: dict[str, Any] | None = None
         self.refusal = None
 
-    def _id(self, salt, size):
+    def _id(self, salt: str, size: int) -> str:
         digest = hashlib.sha256(f"{self.run_id}/{salt}".encode()).hexdigest()
         return digest[:size]
 
     @property
-    def trace_id(self):
+    def trace_id(self) -> str:
         return self._id("trace", 32)
 
-    def emit(self, event, **fields):
+    def emit(self, event: str, **fields: Any) -> None:
         fields = self._clean(fields)
         if event == "run.start":
             self.root = {"start": time.time_ns(), "declares": fields}
@@ -165,12 +179,13 @@ class OtelSink(Sink):
             })
         elif event == "run.finish":
             self.refusal = fields.get("refused")
-            self.root = dict(self.root or {"start": time.time_ns()})
-            self.root["end"] = time.time_ns()
-            self.root["finish"] = fields
+            self.root = {**(self.root or {"start": time.time_ns()}),
+                         "end": time.time_ns(), "finish": fields}
 
-    def _attributes(self, mapping):
-        out = []
+    def _attributes(self,
+                    mapping: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        item: dict[str, Any]
         for key, value in mapping.items():
             if value is None or value == "":
                 continue
@@ -186,8 +201,9 @@ class OtelSink(Sink):
             out.append({"key": key, "value": item})
         return out
 
-    def document(self):
-        root = self.root or {"start": time.time_ns(), "end": time.time_ns()}
+    def document(self) -> dict[str, list[dict[str, Any]]]:
+        now = time.time_ns()
+        root: dict[str, Any] = self.root or {"start": now, "end": now}
         finish = root.get("finish", {})
         spans = [{
             "traceId": self.trace_id,
@@ -235,7 +251,7 @@ class OtelSink(Sink):
             }],
         }]}
 
-    def close(self):
+    def close(self) -> None:
         self.stream.write(json.dumps(self.document(), ensure_ascii=False,
                                      indent=2) + "\n")
         self.stream.flush()
@@ -252,28 +268,30 @@ class Observer:
     drift from the first.
     """
 
-    def __init__(self, sink, inner=None):
+    def __init__(self, sink: Sink, inner: Journal | None = None) -> None:
         self.sink = sink
         self.inner = inner
         self.commands = 0
-        self.programs = set()
-        self.hosts = set()
+        self.programs: set[str] = set()
+        self.hosts: set[str] = set()
         self.waited = 0.0
         self.busy = 0.0
 
     @property
-    def replaying(self):
+    def replaying(self) -> bool:
         return getattr(self.inner, "replaying", False)
 
     # -- effects
 
-    def note_secret(self, name, plaintext):
+    def note_secret(self, name: str, plaintext: str) -> None:
         self.sink.note_secret(name, plaintext)
         self.sink.emit("secret.read", line=None, name=name)
         if self.inner is not None:
-            return self.inner.note_secret(name, plaintext)
+            self.inner.note_secret(name, plaintext)
 
-    def command(self, line, argv, stdin, folder, run):
+    def command(self, line: int, argv: list[str], stdin: str | None,
+                folder: str | None,
+                run: Callable[[], Effect]) -> Effect:
         from .audit import Command, hosts_in
 
         program = argv[0] if argv else ""
@@ -309,77 +327,86 @@ class Observer:
                        hosts=reached, replayed=self.replaying)
         return out, err, status
 
-    def read_file(self, line, path, read):
+    def read_file(self, line: int, path: str, read: Callable[[], str]) -> str:
         content = (self.inner.read_file(line, path, read)
                    if self.inner is not None else read())
         self.sink.emit("file.read", line=line, path=path,
                        bytes=len(content or ""))
         return content
 
-    def file_exists(self, line, path, check):
+    def file_exists(self, line: int, path: str,
+                    check: Callable[[], bool]) -> bool:
         answer = (self.inner.file_exists(line, path, check)
                   if self.inner is not None else check())
         self.sink.emit("file.checked", line=line, path=path, exists=answer)
         return answer
 
-    def write_file(self, line, path, content, write):
+    def write_file(self, line: int, path: str, content: str,
+                   write: Callable[[], None]) -> None:
         self.sink.emit("file.write", line=line, path=path,
                        bytes=len(content or ""))
         if self.inner is not None:
-            return self.inner.write_file(line, path, content, write)
-        return write()
+            self.inner.write_file(line, path, content, write)
+            return
+        write()
 
-    def delete_file(self, line, path, delete):
+    def delete_file(self, line: int, path: str,
+                    delete: Callable[[], None]) -> None:
         self.sink.emit("file.delete", line=line, path=path)
         if self.inner is not None:
-            return self.inner.delete_file(line, path, delete)
-        return delete()
+            self.inner.delete_file(line, path, delete)
+            return
+        delete()
 
-    def env_read(self, line, name, value):
+    def env_read(self, line: int, name: str, value: str) -> str:
         self.sink.emit("env.read", line=line, name=name)
         if self.inner is not None:
             return self.inner.env_read(line, name, value)
         return value
 
-    def env_write(self, line, name, value):
+    def env_write(self, line: int, name: str, value: str) -> None:
         self.sink.emit("env.write", line=line, name=name)
         if self.inner is not None:
-            return self.inner.env_write(line, name, value)
+            self.inner.env_write(line, name, value)
 
-    def standard_input(self, read):
+    def standard_input(self, read: Callable[[], str]) -> str:
         content = (self.inner.standard_input(read)
                    if self.inner is not None else read())
         self.sink.emit("stdin.read", bytes=len(content or ""))
         return content
 
-    def clock(self, line, which, read):
+    def clock(self, line: int, which: str,
+              read: Callable[[str], str | float]) -> str | float:
         value = (self.inner.clock(line, which, read)
                  if self.inner is not None else read(which))
         self.sink.emit("clock.read", line=line, which=which)
         return value
 
-    def wait(self, line, seconds, sleep):
+    def wait(self, line: int, seconds: float,
+             sleep: Callable[[float], None]) -> None:
         self.waited += seconds
         self.sink.emit("wait", line=line, seconds=seconds)
         if self.inner is not None:
-            return self.inner.wait(line, seconds, sleep)
-        return sleep(seconds)
+            self.inner.wait(line, seconds, sleep)
+            return
+        sleep(seconds)
 
-    def run_id(self, line, value):
+    def run_id(self, line: int, value: str) -> str:
         if self.inner is not None:
             return self.inner.run_id(line, value)
         return value
 
     # -- what the recorder needs back
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Any:
         # Anything else the driver asks of a journal goes to the real one.
         if self.inner is None:
             raise AttributeError(name)
         return getattr(self.inner, name)
 
 
-def utilisation(caps, observer):
+def utilisation(caps: Capabilities,
+                observer: Any) -> dict[str, int | list[str]]:
     """Approved for, and actually used.
 
     The signal nothing else can produce. A script approved to run six programs

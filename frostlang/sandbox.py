@@ -60,6 +60,8 @@ read intent.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import fnmatch
 import functools
 import os
@@ -67,6 +69,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from typing import Any
 
 BACKEND_NONE = "none"
 BACKEND_MACOS = "sandbox-exec"
@@ -76,7 +79,7 @@ BACKEND_LINUX = "bubblewrap"
 class SandboxError(Exception):
     """A boundary was declared that cannot be held here."""
 
-    def __init__(self, msg, hint=None):
+    def __init__(self, msg: str, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.hint = hint
@@ -91,27 +94,27 @@ class Boundary:
     same file, with the same vocabulary as a module's ceiling.
     """
 
-    def __init__(self):
-        self.programs = []
-        self.reads = []
-        self.writes = []
-        self.deletes = []
+    def __init__(self) -> None:
+        self.programs: list[str] = []
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+        self.deletes: list[str] = []
         self.network = False
         self.declared = False        # was a `sandbox may ...` rule seen?
 
-    def allows_program(self, name):
+    def allows_program(self, name: str) -> bool:
         return name is not None and _matches(name, self.programs)
 
-    def allows_read(self, path):
+    def allows_read(self, path: str | None) -> bool:
         return _matches(path, self.reads)
 
-    def allows_write(self, path):
+    def allows_write(self, path: str | None) -> bool:
         return _matches(path, self.writes)
 
-    def allows_delete(self, path):
+    def allows_delete(self, path: str | None) -> bool:
         return _matches(path, self.deletes)
 
-    def describe(self):
+    def describe(self) -> str:
         parts = []
         for label, values in (("run", self.programs), ("read", self.reads),
                               ("write", self.writes), ("delete", self.deletes)):
@@ -122,7 +125,7 @@ class Boundary:
         return " and ".join(parts) if parts else "nothing"
 
 
-def _matches(path, patterns):
+def _matches(path: str | None, patterns: list[str]) -> bool:
     if path is None:
         return False
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
@@ -130,7 +133,7 @@ def _matches(path, patterns):
 
 # ------------------------------------------------------------- the backend
 
-def detect_backend():
+def detect_backend() -> str:
     """Which enforcement is available here, if any."""
     system = platform.system()
     if system == "Darwin" and shutil.which("sandbox-exec"):
@@ -140,7 +143,7 @@ def detect_backend():
     return BACKEND_NONE
 
 
-def describe_backend(backend=None):
+def describe_backend(backend: str | None = None) -> str:
     backend = backend or detect_backend()
     return {
         BACKEND_MACOS: "macOS sandbox-exec",
@@ -149,7 +152,7 @@ def describe_backend(backend=None):
     }[backend]
 
 
-def require_backend():
+def require_backend() -> str:
     backend = detect_backend()
     if backend == BACKEND_NONE:
         system = platform.system()
@@ -161,8 +164,8 @@ def require_backend():
     return backend
 
 
-@functools.lru_cache(maxsize=None)
-def network_isolation_works(backend=None):
+@functools.cache
+def network_isolation_works(backend: Any = None) -> bool:
     """Whether a network namespace can actually be entered here.
 
     Asked as a question rather than assumed, because the failure is invisible
@@ -187,7 +190,7 @@ def network_isolation_works(backend=None):
 
 # ------------------------------------------------------- macOS: sandbox-exec
 
-def macos_profile(boundary, root):
+def macos_profile(boundary: Boundary, root: str) -> str:
     """A sandbox profile in SBPL.
 
     Reads are allowed broadly and writes are not: a script that cannot read
@@ -218,7 +221,7 @@ def macos_profile(boundary, root):
     return "\n".join(lines) + "\n"
 
 
-def _sbpl_target(pattern, root):
+def _sbpl_target(pattern: str, root: str) -> str:
     """One allow-list entry, as an SBPL filter.
 
     A glob becomes a subpath or a regex; a plain path becomes a literal.
@@ -233,7 +236,7 @@ def _sbpl_target(pattern, root):
     return f'(literal "{absolute}")'
 
 
-def _anchor(pattern, root):
+def _anchor(pattern: str, root: str) -> str:
     """A boundary pattern as one absolute, symlink-free path.
 
     Resolving matters more than it looks. macOS matches sandbox rules against
@@ -247,7 +250,7 @@ def _anchor(pattern, root):
     return os.path.realpath(absolute)
 
 
-def _glob_to_regex(pattern):
+def _glob_to_regex(pattern: str) -> str:
     out = []
     for ch in pattern:
         if ch == "*":
@@ -263,7 +266,8 @@ def _glob_to_regex(pattern):
 
 # ------------------------------------------------------ Linux: bubblewrap
 
-def bubblewrap_argv(boundary, root, folder=None):
+def bubblewrap_argv(boundary: Boundary, root: str,
+                    folder: str | None = None) -> list[str]:
     """The bwrap wrapper for one command.
 
     The filesystem is mounted read-only and the paths the boundary names are
@@ -290,7 +294,7 @@ def bubblewrap_argv(boundary, root, folder=None):
     return argv
 
 
-def _writable_root(pattern, root):
+def _writable_root(pattern: str, root: str) -> str | None:
     """The deepest directory a glob is rooted at, since bwrap binds paths."""
     head = _anchor(pattern, root)
     while any(ch in head for ch in "*?[") and head not in ("/", ""):
@@ -303,11 +307,12 @@ def _writable_root(pattern, root):
 class Sandbox:
     """Holds a boundary, and wraps the commands a script runs."""
 
-    def __init__(self, boundary, root, backend=None):
+    def __init__(self, boundary: Boundary, root: str,
+                 backend: str | None = None) -> None:
         self.boundary = boundary
         self.root = os.path.realpath(root)
         self.backend = backend or require_backend()
-        self._profile_path = None
+        self._profile_path: str | None = None
 
         if not boundary.network and not network_isolation_works(self.backend):
             raise SandboxError(
@@ -321,14 +326,14 @@ class Sandbox:
                      "permitted, frost will not hold part of a boundary and "
                      "call it the boundary.")
 
-    def close(self):
+    def close(self) -> None:
         if self._profile_path and os.path.exists(self._profile_path):
             os.unlink(self._profile_path)
             self._profile_path = None
 
     # -- children
 
-    def wrap(self, argv, folder=None):
+    def wrap(self, argv: list[str], folder: str | None = None) -> list[str]:
         """The command line that runs `argv` inside the boundary.
 
         `folder` is where the command should start, which some backends have
@@ -363,26 +368,26 @@ class Sandbox:
     # it, and leaving that unguarded would be a hole exactly where the static
     # analyser already admitted it could not see.
 
-    def check_read(self, path, line):
+    def check_read(self, path: str, line: int | None) -> None:
         if not self.boundary.allows_read(path):
             raise SandboxError(
                 f"the sandbox does not allow reading {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
-    def check_write(self, path, line):
+    def check_write(self, path: str, line: int | None) -> None:
         if not self.boundary.allows_write(path):
             raise SandboxError(
                 f"the sandbox does not allow writing {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
-    def check_delete(self, path, line):
+    def check_delete(self, path: str, line: int | None) -> None:
         if not self.boundary.allows_delete(path):
             raise SandboxError(
                 f"the sandbox does not allow deleting {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
 
-def self_test(backend=None):
+def self_test(backend: Any = None) -> tuple[bool, str]:
     """Prove the backend actually confines, right now, on this machine.
 
     Two controls, because one is worthless. A **negative** control, a write

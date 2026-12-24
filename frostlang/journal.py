@@ -40,8 +40,12 @@ manifest already reports that the secret was released there.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import json
 import subprocess
+from collections.abc import Callable
+from typing import Any, Protocol, TypeAlias
 
 SCHEMA_VERSION = 1
 
@@ -49,7 +53,9 @@ SCHEMA_VERSION = 1
 class Divergence(Exception):
     """The script asked for something the recording does not have."""
 
-    def __init__(self, msg, line=None, expected=None, actual=None):
+    def __init__(self, msg: str, line: int | None = None,
+                 expected: str | None = None,
+                 actual: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.line = line
@@ -57,7 +63,7 @@ class Divergence(Exception):
         self.actual = actual
 
 
-def _scrub(text, secrets):
+def _scrub(text: str | None, secrets: dict[str, str]) -> str | None:
     """Remove any revealed plaintext from text about to be written down."""
     if not text or not secrets:
         return text
@@ -67,7 +73,7 @@ def _scrub(text, secrets):
     return text
 
 
-def _scrub_event(event, secrets):
+def _scrub_event(event: Any, secrets: dict[str, str]) -> Any:
     """Scrub every string anywhere in an event.
 
     Field by field is how a leak gets in: the first version of this scrubbed
@@ -86,34 +92,87 @@ def _scrub_event(event, secrets):
     return event
 
 
+Event: TypeAlias = dict[str, Any]
+# What a command did: standard output, standard error, exit status.
+Effect: TypeAlias = tuple[str, str, int]
+
+
+class Journal(Protocol):
+    """Every way a script touches the world, as one interface.
+
+    The interpreter calls this instead of performing effects itself, which is
+    what lets a recording be made, a replay be served, and telemetry be
+    emitted without the interpreter knowing which is happening. Each method
+    is handed the function that would do the real thing and decides whether
+    to call it.
+    """
+
+    @property
+    def replaying(self) -> bool: ...
+
+    def note_secret(self, name: str, plaintext: str) -> None: ...
+
+    def command(self, line: int, argv: list[str], stdin: str | None,
+                folder: str | None, run: Callable[[], Effect]) -> Effect: ...
+
+    def read_file(self, line: int, path: str,
+                  read: Callable[[], str]) -> str: ...
+
+    def file_exists(self, line: int, path: str,
+                    check: Callable[[], bool]) -> bool: ...
+
+    def write_file(self, line: int, path: str, content: str,
+                   write: Callable[[], None]) -> None: ...
+
+    def delete_file(self, line: int, path: str,
+                    delete: Callable[[], None]) -> None: ...
+
+    def env_read(self, line: int, name: str, value: str) -> str: ...
+
+    def env_write(self, line: int, name: str, value: str) -> None: ...
+
+    def standard_input(self, read: Callable[[], str]) -> str: ...
+
+    def run_id(self, line: int, value: str) -> str: ...
+
+    def clock(self, line: int, which: str,
+              read: Callable[[str], str | float]) -> str | float: ...
+
+    def wait(self, line: int, seconds: float,
+             sleep: Callable[[float], None]) -> None: ...
+
+
 class Recorder:
     """Runs for real, and writes down what happened."""
 
     replaying = False
 
-    def __init__(self, identity="", policies=()):
+    def __init__(self, identity: str = "",
+                 policies: list[Any] | tuple[Any, ...] = ()) -> None:
         self.identity = identity
         # Which rules governed this run, by path and digest. A recording that
         # cannot say what constrained it proves a policy existed, never that
         # this run was subject to it.
         self.policies = list(policies)
-        self.events = []
-        self.secrets = {}          # plaintext -> name, for scrubbing
+        self.events: list[Event] = []
+        self.secrets: dict[str, str] = {}          # plaintext -> name, for scrubbing
         self.stdout = ""
         self.stderr = ""
         self.status = 0
 
-    def _append(self, event):
+    def _append(self, event: Event) -> None:
         self.events.append(_scrub_event(event, self.secrets))
 
     # -- effects
 
-    def note_secret(self, name, plaintext):
+    def note_secret(self, name: str, plaintext: str) -> None:
         if plaintext:
             self.secrets[plaintext] = name
         self._append({"kind": "secret", "name": name})
 
-    def command(self, line, argv, stdin, folder, run):
+    def command(self, line: int, argv: list[str], stdin: str | None,
+                folder: str | None,
+                run: Callable[[], Effect]) -> Effect:
         """`run` performs the real thing and returns (stdout, stderr, status)."""
         try:
             stdout, stderr, status = run()
@@ -137,58 +196,63 @@ class Recorder:
         })
         return stdout, stderr, status
 
-    def read_file(self, line, path, read):
+    def read_file(self, line: int, path: str, read: Callable[[], str]) -> str:
         content = read()
         self._append({"kind": "read", "line": line, "path": path,
                             "content": _scrub(content, self.secrets)})
         return content
 
-    def file_exists(self, line, path, check):
+    def file_exists(self, line: int, path: str,
+                    check: Callable[[], bool]) -> bool:
         answer = check()
         self._append({"kind": "exists", "line": line, "path": path,
                             "answer": answer})
         return answer
 
-    def write_file(self, line, path, content, write):
+    def write_file(self, line: int, path: str, content: str,
+                   write: Callable[[], None]) -> None:
         self._append({"kind": "write", "line": line, "path": path,
                             "content": _scrub(content, self.secrets)})
-        return write()
+        write()
 
-    def delete_file(self, line, path, delete):
+    def delete_file(self, line: int, path: str,
+                    delete: Callable[[], None]) -> None:
         self._append({"kind": "delete", "line": line, "path": path})
-        return delete()
+        delete()
 
-    def env_read(self, line, name, value):
+    def env_read(self, line: int, name: str, value: str) -> str:
         self._append({"kind": "env-read", "line": line, "name": name,
                             "value": _scrub(value, self.secrets)})
         return value
 
-    def env_write(self, line, name, value):
+    def env_write(self, line: int, name: str, value: str) -> None:
         self._append({"kind": "env-write", "line": line, "name": name,
                             "value": _scrub(value, self.secrets)})
 
-    def standard_input(self, read):
+    def standard_input(self, read: Callable[[], str]) -> str:
         content = read()
         self._append({"kind": "stdin", "content": content})
         return content
 
-    def run_id(self, line, value):
+    def run_id(self, line: int, value: str) -> str:
         self._append({"kind": "run-id", "line": line, "value": value})
         return value
 
-    def clock(self, line, which, read):
+    def clock(self, line: int, which: str,
+              read: Callable[[str], str | float]) -> str | float:
         value = read(which)
         self._append({"kind": "clock", "line": line, "which": which,
                       "value": value})
         return value
 
-    def wait(self, line, seconds, sleep):
+    def wait(self, line: int, seconds: float,
+             sleep: Callable[[float], None]) -> None:
         self._append({"kind": "wait", "line": line, "seconds": seconds})
         sleep(seconds)
 
     # -- the file
 
-    def as_dict(self, script, argv):
+    def as_dict(self, script: str, argv: list[str]) -> dict[str, Any]:
         return {
             "schema": SCHEMA_VERSION,
             "script": script,
@@ -203,7 +267,7 @@ class Recorder:
             "events": self.events,
         }
 
-    def save(self, path, script, argv):
+    def save(self, path: str, script: str, argv: list[str]) -> None:
         # Readable on purpose: a recording is meant to be committed and read
         # in a diff, and `\u00absecret db password\u00bb` is not.
         with open(path, "w") as fh:
@@ -223,16 +287,18 @@ class Player:
 
     replaying = True
 
-    def __init__(self, recording):
+    def __init__(self, recording: dict[str, Any]) -> None:
         self.recording = recording
         self.events = list(recording.get("events", []))
         self.position = 0
-        self.secrets = {}            # plaintext -> name, for matching
-        self.performed = []          # effects suppressed during replay
-        self.divergences = []
+        # plaintext -> name, for matching.
+        self.secrets: dict[str, str] = {}
+        # Effects suppressed during replay.
+        self.performed: list[tuple[str, Any]] = []
+        self.divergences: list[Divergence] = []
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path: str) -> Player:
         with open(path) as fh:
             recording = json.load(fh)
         if recording.get("schema") != SCHEMA_VERSION:
@@ -243,7 +309,7 @@ class Player:
 
     # -- consuming
 
-    def _next(self, kind, line, described):
+    def _next(self, kind: str, line: int | None, described: str) -> Event:
         while self.position < len(self.events):
             event = self.events[self.position]
             self.position += 1
@@ -259,7 +325,7 @@ class Player:
             f"the recording ended, but this run still wants: {described}",
             line, None, described)
 
-    def note_secret(self, name, plaintext):
+    def note_secret(self, name: str, plaintext: str) -> None:
         # Kept only to compare against. The recording holds the marker where
         # a secret reached a command's arguments, so this run's arguments are
         # scrubbed the same way before they are matched, or every replay of a
@@ -267,7 +333,9 @@ class Player:
         if plaintext:
             self.secrets[plaintext] = name
 
-    def command(self, line, argv, stdin, folder, run):
+    def command(self, line: int, argv: list[str], stdin: str | None,
+                folder: str | None,
+                run: Callable[[], Effect]) -> Effect:
         argv = _scrub_event(list(argv), self.secrets)
         described = "run " + " ".join(argv)
         event = self._next("command", line, described)
@@ -281,42 +349,45 @@ class Player:
         return event.get("stdout", ""), event.get("stderr", ""), \
             event.get("status", 0)
 
-    def read_file(self, line, path, read):
+    def read_file(self, line: int, path: str, read: Callable[[], str]) -> str:
         event = self._next("read", line, f"read {path}")
         self._compare(event, "path", path, line, "read")
         return event.get("content", "")
 
-    def file_exists(self, line, path, check):
+    def file_exists(self, line: int, path: str,
+                    check: Callable[[], bool]) -> bool:
         event = self._next("exists", line, f"check whether {path} exists")
         self._compare(event, "path", path, line, "check")
         return event.get("answer", False)
 
-    def write_file(self, line, path, content, write):
+    def write_file(self, line: int, path: str, content: str,
+                   write: Callable[[], None]) -> None:
         event = self._next("write", line, f"write {path}")
         self._compare(event, "path", path, line, "write")
         self.performed.append(("write", path))
         return None                       # deliberately not performed
 
-    def delete_file(self, line, path, delete):
+    def delete_file(self, line: int, path: str,
+                    delete: Callable[[], None]) -> None:
         event = self._next("delete", line, f"delete {path}")
         self._compare(event, "path", path, line, "delete")
         self.performed.append(("delete", path))
         return None
 
-    def env_read(self, line, name, value):
+    def env_read(self, line: int, name: str, value: str) -> str:
         event = self._next("env-read", line, f"read the environment {name}")
         self._compare(event, "name", name, line, "read the environment")
         return event.get("value", "")
 
-    def env_write(self, line, name, value):
+    def env_write(self, line: int, name: str, value: str) -> None:
         event = self._next("env-write", line, f"set the environment {name}")
         self._compare(event, "name", name, line, "set the environment")
 
-    def standard_input(self, read):
+    def standard_input(self, read: Callable[[], str]) -> str:
         event = self._next("stdin", None, "read the standard input")
         return event.get("content", "")
 
-    def run_id(self, line, value):
+    def run_id(self, line: int, value: str) -> str:
         """The recorded run's id, not this one's.
 
         A replay that reported its own id would differ from the recording
@@ -326,7 +397,8 @@ class Player:
         event = self._next("run-id", line, "read the run id")
         return event.get("value", "")
 
-    def clock(self, line, which, read):
+    def clock(self, line: int, which: str,
+              read: Callable[[str], str | float]) -> str | float:
         """The recorded reading, not a fresh one.
 
         A replay that re-read the clock would produce a different answer every
@@ -337,13 +409,15 @@ class Player:
         self._compare(event, "which", which, line, "read the current")
         return event.get("value", "")
 
-    def wait(self, line, seconds, sleep):
+    def wait(self, line: int, seconds: float,
+             sleep: Callable[[float], None]) -> None:
         """Recorded, and not performed. Replaying a script that backs off for
         thirty seconds should take no longer than the rest of the replay."""
         self._next("wait", line, f"wait {seconds} seconds")
         self.performed.append(("wait", seconds))
 
-    def _compare(self, event, field, actual, line, verb):
+    def _compare(self, event: Event, field: str, actual: str,
+                 line: int, verb: str) -> None:
         if event.get(field) != actual:
             raise Divergence(
                 f"the recording would {verb} {event.get(field)!r}\n"
@@ -352,12 +426,12 @@ class Player:
 
     # -- afterwards
 
-    def unconsumed(self):
+    def unconsumed(self) -> list[Event]:
         """Events the recording had that this run never asked for."""
         return [e for e in self.events[self.position:] if e["kind"] != "secret"]
 
 
-def _describe(event):
+def _describe(event: Event) -> str:
     kind = event["kind"]
     if kind == "command":
         return "run " + " ".join(event.get("argv", []))

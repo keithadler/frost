@@ -26,11 +26,10 @@ import sys
 import time
 
 import pytest
-
-from frostlang.parser import parse
-from frostlang.audit import audit, find_dangers
-
 from helpers import EXAMPLES, example, example_names
+
+from frostlang.audit import audit, find_dangers
+from frostlang.parser import parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "tools"))

@@ -4,10 +4,13 @@
 Generated rather than hand-written so the keyword list cannot drift from the
 parser. Kept short on purpose: it is meant to fit in a system prompt.
 """
-import os, sys, textwrap
+import os
+import sys
+
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from frostlang.parser import HARD_WORDS
+
 
 def main():
     words = sorted(HARD_WORDS)

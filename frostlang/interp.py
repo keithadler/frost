@@ -9,6 +9,9 @@ Two rules do most of the safety work here:
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
+import contextlib
 import datetime
 import errno
 import fnmatch
@@ -21,24 +24,44 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterable, Iterator
+from typing import IO, TYPE_CHECKING, Any, NoReturn, TextIO
 
 from . import ast as A
 from . import structured as S
-from .sealed import Sealed, is_sealed, reveal, seal_like, first_sealed
+from .sealed import (
+    Sealed,
+    Span,
+    Value,
+    first_sealed,
+    is_sealed,
+    reveal,
+    seal_like,
+)
+
+if TYPE_CHECKING:
+    from .audit import HostRules
+    from .journal import Journal
+    from .keystore import Keystore
+    from .modules import Program
+    from .sandbox import Sandbox
 
 
 class FrostError(Exception):
-    def __init__(self, msg, line=None, hint=None):
+    def __init__(self, msg: str, line: int | None = None,
+                 hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.line = line
         self.hint = hint
+        # Names that do exist, for a "did you mean" about one that does not.
+        self.candidates: list[str] = []
 
 
 TIMEOUT_STATUS = 124
 
 
-def not_startable(program, e, line):
+def not_startable(program: str, e: OSError, line: int) -> FrostError:
     """An OSError from the spawn itself, other than a missing program.
 
     The usual one is a file marked executable with no `#!` line, which the
@@ -51,7 +74,9 @@ def not_startable(program, e, line):
                       line, hint=hint)
 
 
-def run_capped(argv, cwd, env, input_text, timeout, cap):
+def run_capped(argv: list[str], cwd: str, env: dict[str, str],
+               input_text: str | None, timeout: float | None,
+               cap: int) -> tuple[str, str, int, bool]:
     """`subprocess.run` with a byte ceiling the child cannot talk past.
 
     Returns (stdout, stderr, returncode, overflowed). When the two streams
@@ -72,12 +97,12 @@ def run_capped(argv, cwd, env, input_text, timeout, cap):
         stdin=subprocess.PIPE if input_text is not None else None,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-    seen = {"stdout": [], "stderr": []}
+    seen: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
     counted = [0]
     over = threading.Event()
     lock = threading.Lock()
 
-    def drain(stream, key):
+    def drain(stream: IO[bytes], key: str) -> None:
         try:
             while True:
                 chunk = stream.read(65536)
@@ -89,34 +114,29 @@ def run_capped(argv, cwd, env, input_text, timeout, cap):
                 seen[key].append(chunk)
                 if total > cap:
                     over.set()
-                    try:
+                    with contextlib.suppress(OSError):
                         proc.kill()
-                    except OSError:
-                        pass
                     break
         except (OSError, ValueError):
             pass
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 stream.close()
-            except OSError:
-                pass
 
-    def feed():
+    def feed(stream: IO[bytes], text: str) -> None:
         try:
-            proc.stdin.write(input_text.encode())
+            stream.write(text.encode())
         except (OSError, ValueError):
             pass
         finally:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                stream.close()
 
     workers = [threading.Thread(target=drain, args=(proc.stdout, "stdout")),
                threading.Thread(target=drain, args=(proc.stderr, "stderr"))]
     if input_text is not None:
-        workers.append(threading.Thread(target=feed))
+        workers.append(threading.Thread(target=feed,
+                                        args=(proc.stdin, input_text)))
     for w in workers:
         w.daemon = True
         w.start()
@@ -132,7 +152,7 @@ def run_capped(argv, cwd, env, input_text, timeout, cap):
     for w in workers:
         w.join(timeout=5)
 
-    def text(key):
+    def text(key: str) -> str:
         return b"".join(seen[key]).decode(errors="replace").replace(
             "\r\n", "\n")
 
@@ -165,7 +185,7 @@ class VolumeExceeded(FrostError):
 
 
 class QuitSignal(Exception):
-    def __init__(self, status):
+    def __init__(self, status: int) -> None:
         self.status = status
 
 
@@ -178,13 +198,13 @@ class NextRepeatSignal(Exception):
 
 
 class ReturnSignal(Exception):
-    def __init__(self, value):
+    def __init__(self, value: Value) -> None:
         self.value = value
 
 
 # ------------------------------------------------------------------ chunking
 
-def as_chunks(value, kind):
+def as_chunks(value: Value, kind: str) -> list[Value]:
     if kind == "match":
         # Match groups are already a list; anything else is a single group.
         return list(value) if isinstance(value, list) else [to_text(value)]
@@ -208,7 +228,7 @@ def as_chunks(value, kind):
     raise FrostError(f"unknown chunk kind {kind!r}")
 
 
-def as_list(value):
+def as_list(value: Value) -> list[Value]:
     """Any value as a list. Text becomes its lines, which is the shape a
     command's output already has."""
     if isinstance(value, list):
@@ -217,7 +237,7 @@ def as_list(value):
     return text.split("\n") if text else []
 
 
-def sort_key(items):
+def sort_key(items: list[Value]) -> Callable[[Value], Any]:
     """Numeric order when everything is a number, alphabetical otherwise.
 
     Sorting ["10", "9"] lexically puts 10 first, which is never what anyone
@@ -228,7 +248,7 @@ def sort_key(items):
     return to_text
 
 
-def join_chunks(parts, kind):
+def join_chunks(parts: list[str], kind: str) -> str:
     if kind == "character":
         return "".join(parts)
     if kind == "word":
@@ -244,7 +264,7 @@ def join_chunks(parts, kind):
 
 # ------------------------------------------------------------------ coercion
 
-def to_text(v):
+def to_text(v: Value) -> str:
     """Every path in the language reaches text through here.
 
     That is what makes redaction total rather than a list of places somebody
@@ -270,7 +290,7 @@ def to_text(v):
     return str(v)
 
 
-def to_argument(v):
+def to_argument(v: Value) -> str:
     """Text for a place a program genuinely needs the plaintext."""
     if isinstance(v, Sealed):
         return v.reveal()
@@ -287,7 +307,7 @@ def to_argument(v):
 NUMBER_TEXT = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 
 
-def finite(value, line=None):
+def finite(value: Any, line: int | None = None) -> float:
     """A number the language can hold, or a FrostError saying why not.
 
     The ceiling is a float's, for ints too: past it Python keeps an exact int
@@ -308,7 +328,7 @@ def finite(value, line=None):
     return value
 
 
-def to_number(v, line=None):
+def to_number(v: Value, line: int | None = None) -> float:
     if isinstance(v, bool):
         return 1 if v else 0
     if isinstance(v, (int, float)):
@@ -322,25 +342,25 @@ def to_number(v, line=None):
         return finite(float(text), line)
 
 
-def is_numberish(v):
+def is_numberish(v: Value) -> bool:
     if isinstance(v, (int, float, bool)):
         return True
     return bool(NUMBER_TEXT.fullmatch(to_text(v).strip()))
 
 
-def _read_clock(which):
+def _read_clock(which: str) -> str | float:
     now = datetime.datetime.now()
     if which == "date":
         return now.strftime("%Y-%m-%d")
     if which == "time":
         return now.strftime("%H:%M:%S")
     if which == "timestamp":
-        return datetime.datetime.now(datetime.timezone.utc).strftime(
+        return datetime.datetime.now(datetime.UTC).strftime(
             "%Y-%m-%dT%H:%M:%SZ")
     return time.time()          # "seconds", for measuring a duration
 
 
-def human_duration(seconds):
+def human_duration(seconds: float) -> str:
     """A duration as a person would say it.
 
     Not `format_seconds`, which exists for timeout messages and is content to
@@ -366,7 +386,7 @@ def human_duration(seconds):
     return " ".join(parts) if parts else "0 seconds"
 
 
-def format_seconds(seconds):
+def format_seconds(seconds: float | None) -> str:
     if seconds is None:
         return "no limit"
     if seconds < 1:
@@ -378,7 +398,7 @@ def format_seconds(seconds):
     return f"{n} second" + ("s" if n != 1 else "")
 
 
-def format_bytes(size):
+def format_bytes(size: int | None) -> str:
     """A size in the units a policy is written in, which are decimal."""
     if size is None:
         return "no limit"
@@ -391,7 +411,7 @@ def format_bytes(size):
     return f"{size} byte" + ("s" if size != 1 else "")
 
 
-def truthy(v):
+def truthy(v: Value) -> bool:
     if isinstance(v, bool):
         return v
     if isinstance(v, dict):
@@ -401,29 +421,29 @@ def truthy(v):
     text = to_text(v).strip().lower()
     if text in ("true", "yes"):
         return True
-    if text in ("false", "no", ""):
-        return False
-    return True
+    return text not in ("false", "no", "")
 
 
 # --------------------------------------------------------------- interpreter
 
 class Interpreter:
-    def __init__(self, argv=None, trace=False, cwd=None, keystore=None,
-                 role=None, trace_to=None, source=None, run_id=None):
-        self.globals = {}
+    def __init__(self, argv: list[str] | None = None, trace: bool = False,
+                 cwd: str | None = None, keystore: Keystore | None = None,
+                 role: str | None = None, trace_to: TextIO | None = None,
+                 source: str | None = None, run_id: str | None = None) -> None:
+        self.globals: dict[str, Value] = {}
         self.scopes = [self.globals]
-        self.handlers = {}
-        self.it = ""
+        self.handlers: dict[str, A.HandlerDef] = {}
+        self.it: Value = ""
         self.result = 0
-        self.error_output = ""
-        self.match_groups = []
+        self.error_output: Value = ""
+        self.match_groups: list[str] = []
         self.whole_match = ""
-        self._each = []          # the item a sort key is being asked about
+        self._each: list[Value] = []   # the item a sort key is being asked about
         # plaintext -> name, for every secret this run has revealed. A
         # program handed a credential often prints it back in an error, and
         # `put it` then writes it to a log that is kept for a year.
-        self.revealed = {}
+        self.revealed: dict[str, str] = {}
         self.argv = argv or []
         self.trace = trace or trace_to is not None
         # Where the trace goes. stderr by default; a file when the run is long
@@ -441,8 +461,10 @@ class Interpreter:
         from . import runid as _runid
         self.run_id = run_id or _runid.generate()
         self.env[_runid.ENV_NAME] = self.run_id
-        self.cleanups = []       # ensure blocks, run in reverse at exit
-        self._stdin_text = None  # `the standard input`, read once and kept
+        # `ensure` blocks, run in reverse at exit.
+        self.cleanups: list[tuple[list[A.Node], str | None]] = []
+        # `the standard input`, read once and kept.
+        self._stdin_text: str | None = None
         self.keystore = keystore
         self.role = role
         # Handler names resolve in the file that defines the code doing the
@@ -451,32 +473,35 @@ class Interpreter:
         # rather than a hygiene problem.
         # A Recorder writes down every effect; a Player serves them back and
         # performs none. None means run normally.
-        self.journal = None
+        self.journal: Journal | None = None
         # A capability boundary the operating system holds for children, and
         # this interpreter holds for its own file operations. None means the
         # script runs with whatever permissions frost itself has.
-        self.sandbox = None
+        self.sandbox: Sandbox | None = None
         # (forbidden, allowed) from the policy, when the caller asked for host
         # rules to be enforced at spawn as well as read before the run. None
         # means the static check is the only one, which is the default.
-        self.host_rules = None
+        self.host_rules: HostRules | None = None
         # A monotonic instant after which the run stops, or None. Checked
         # often enough that a tight loop cannot outrun it and rarely enough
         # that reading the clock is not the program.
-        self.deadline = None
+        self.deadline: float | None = None
         # {"output": bytes, "command": bytes, "written": bytes}, from the
         # policy and the flags. Empty means unlimited, which is the default:
         # a limit nobody set is not a limit frost invents.
-        self.volume = {}
+        self.volume: dict[str, int] = {}
         self.bytes_out = 0
         self.bytes_written = 0
         self._ticks = 0
-        self.handler_tables = {}      # file -> {name: HandlerDef}
-        self.handler_home = {}        # id(HandlerDef) -> defining file
-        self.current_file = None      # whose table calls resolve in
+        # file -> {name: HandlerDef}
+        self.handler_tables: dict[str, dict[str, A.HandlerDef]] = {}
+        # id(HandlerDef) -> defining file
+        self.handler_home: dict[int, str] = {}
+        # Whose table calls resolve in.
+        self.current_file: str | None = None
 
     @staticmethod
-    def compile_pattern(pattern, line):
+    def compile_pattern(pattern: str, line: int) -> re.Pattern[str]:
         try:
             return re.compile(pattern)
         except re.error as e:
@@ -485,7 +510,7 @@ class Interpreter:
                 hint="patterns use standard regular expression syntax; "
                      'for simple filename matching use: is like "*.txt"')
 
-    def record_match(self, m):
+    def record_match(self, m: re.Match[str] | None) -> bool:
         if m is None:
             self.match_groups = []
             self.whole_match = ""
@@ -497,10 +522,10 @@ class Interpreter:
     # -- scope helpers
 
     @property
-    def scope(self):
+    def scope(self) -> dict[str, Value]:
         return self.scopes[-1]
 
-    def get_var(self, name, line):
+    def get_var(self, name: str, line: int) -> Value:
         if name in self.scope:
             return self.scope[name]
         if name in self.globals:
@@ -508,10 +533,11 @@ class Interpreter:
         raise FrostError(f"there is no variable named {name!r}", line,
                          hint="assign it first with:  put ... into " + name)
 
-    def set_var(self, name, value):
+    def set_var(self, name: str, value: Value) -> None:
         self.scope[name] = value
 
-    def read_target(self, target, line):
+    def read_target(self, target: A.VarTarget | A.GlobalTarget,
+                    line: int) -> Value:
         """Current value of an assignment target."""
         if isinstance(target, A.GlobalTarget):
             if target.name not in self.globals:
@@ -523,7 +549,8 @@ class Interpreter:
             return self.globals[target.name]
         return self.get_var(target.name, line)
 
-    def write_target(self, target, value):
+    def write_target(self, target: A.VarTarget | A.GlobalTarget,
+                     value: Value) -> None:
         if isinstance(target, A.GlobalTarget):
             self.globals[target.name] = value
         else:
@@ -531,7 +558,7 @@ class Interpreter:
 
     # -- entry points
 
-    def install(self, program):
+    def install(self, program: Program) -> Interpreter:
         """Bind a loaded multi-file program before running its entry script.
 
         Each file gets its own name table, and every handler remembers where
@@ -545,7 +572,7 @@ class Interpreter:
         self.handlers = dict(self.handler_tables[program.entry])
         return self
 
-    def run_program(self, stmts):
+    def run_program(self, stmts: list[A.Node]) -> int:
         for s in stmts:
             if isinstance(s, A.HandlerDef):
                 self.handlers[s.name] = s
@@ -571,7 +598,7 @@ class Interpreter:
             raise failure
         return status
 
-    def run_cleanups(self):
+    def run_cleanups(self) -> None:
         """Run every registered `ensure` block, most recent first.
 
         A failure in one block is reported but does not stop the others, and
@@ -593,13 +620,13 @@ class Interpreter:
             finally:
                 self.current_file = previous
 
-    def exec_block(self, stmts):
+    def exec_block(self, stmts: list[A.Node]) -> None:
         for s in stmts:
             self.exec_statement(s)
 
     # -- statements
 
-    def command_ceiling(self):
+    def command_ceiling(self) -> int | None:
         """The most one command may return, or None when nothing bounds it.
 
         The per-command limit and what is left of the whole-run budget,
@@ -614,7 +641,8 @@ class Interpreter:
             limits.append(max(0, self.volume["output"] - self.bytes_out))
         return min(limits) if limits else None
 
-    def charge_output(self, out, err, line, program=None):
+    def charge_output(self, out: str, err: str, line: int,
+                      program: str | None = None) -> None:
         """Count what a command returned, and stop if it passed the budget.
 
         Counted whether or not a limit is set. The count is reported in the
@@ -635,7 +663,7 @@ class Interpreter:
                 hint="raise it with --max-output, or find what is returning "
                      "more than anyone expected")
 
-    def charge_write(self, size, path, line):
+    def charge_write(self, size: int, path: str, line: int) -> None:
         """Count bytes on their way to a file, before they are written.
 
         Checked before the write rather than after it, because a limit that
@@ -650,7 +678,7 @@ class Interpreter:
                 hint="raise it with --max-written, or write less")
         self.bytes_written += size
 
-    def tick(self, line=None):
+    def tick(self, line: int | None = None) -> None:
         """Stop if the run is out of time.
 
         Raised rather than killed, so `ensure` blocks still run. A deadline
@@ -669,7 +697,7 @@ class Interpreter:
                      "finishing. A loop with no way out is reported by "
                      "--explain.")
 
-    def exec_statement(self, node):
+    def exec_statement(self, node: A.Node) -> None:
         method = getattr(self, "exec_" + type(node).__name__, None)
         if method is None:
             raise FrostError(
@@ -680,7 +708,7 @@ class Interpreter:
             self.write_trace(node)
         return method(node)
 
-    def write_trace(self, node):
+    def write_trace(self, node: A.Node) -> None:
         """One line per statement, flushed as it goes.
 
         Flushed because the run worth tracing is often the one that never
@@ -691,10 +719,10 @@ class Interpreter:
         if line and 0 < line <= len(self.source_lines):
             text = "  " + self.source_lines[line - 1].strip()
         stream = self.trace_to or sys.stderr
-        stream.write(f"[frost] {line if line else '?':>4}{text}\n")
+        stream.write(f"[frost] {line or '?':>4}{text}\n")
         stream.flush()
 
-    def check_declared_fields(self, node, value):
+    def check_declared_fields(self, node: A.Put, value: Value) -> None:
         """`with fields "a", "b"` is checked the moment the value arrives.
 
         The alternative is discovering a missing field wherever it is first
@@ -719,7 +747,7 @@ class Interpreter:
                 hint=f"it has: {present}. A declared field has to be there, "
                      f"or every read of it downstream is silently empty.")
 
-    def exec_Put(self, node):
+    def exec_Put(self, node: A.Put) -> None:
         value = self.eval(node.expr)
         target = node.target
 
@@ -744,7 +772,7 @@ class Interpreter:
             self.charge_write(len(written.encode(errors="replace")) + 1, path,
                               node.line)
 
-            def do_write():
+            def do_write() -> None:
                 if node.mode == "before":
                     existing = ""
                     if os.path.exists(path):
@@ -815,11 +843,11 @@ class Interpreter:
         current = self.read_target(target, node.line)
         if isinstance(current, list):
             # Appending to a list adds an element. Appending to text joins it.
-            addition = value if isinstance(value, list) else [value]
+            items = value if isinstance(value, list) else [value]
             self.write_target(
                 target,
-                current + addition if node.mode == "after"
-                else addition + current)
+                current + items if node.mode == "after"
+                else items + current)
             return
         addition = to_text(value)
         current = to_text(current)
@@ -828,11 +856,13 @@ class Interpreter:
             current + addition if node.mode == "after"
             else addition + current)
 
-    def journal_run(self, node, program, argv, stdin_text, folder, seconds):
+    def journal_run(self, journal: Journal, node: A.Run, program: str,
+                    argv: list[str], stdin_text: str | None, folder: str,
+                    seconds: float | None) -> None:
         """A command, recorded or replayed. Replay spawns nothing."""
         ceiling = None if node.streaming else self.command_ceiling()
 
-        def spawn():
+        def spawn() -> tuple[str, str, int]:
             if ceiling is not None:
                 out, err, code, over = run_capped(
                     argv, folder, self.env, stdin_text, seconds, ceiling)
@@ -850,7 +880,7 @@ class Interpreter:
             return (done.stdout or "", done.stderr or "", done.returncode)
 
         try:
-            out, err, code = self.journal.command(
+            out, err, code = journal.command(
                 node.line, argv, stdin_text, folder, spawn)
         except subprocess.TimeoutExpired:
             self.it = ""
@@ -893,15 +923,18 @@ class Interpreter:
                 hint="if this failure is expected, write 'try to run ...' "
                      "and check 'the result'")
 
-    def confine(self, argv, line, folder=None):
-        """The command line that runs `argv` inside the boundary."""
+    def confine(self, argv: list[str], line: int,
+                folder: str | None = None) -> list[str]:
+        """The command line that runs `argv` inside the boundary, if any."""
+        if self.sandbox is None:
+            return argv
         from .sandbox import SandboxError
         try:
             return self.sandbox.wrap(argv, folder)
         except SandboxError as e:
             raise FrostError(e.msg, line, hint=e.hint)
 
-    def remember_secret(self, name, plaintext):
+    def remember_secret(self, name: str, plaintext: str) -> None:
         """Note a plaintext so it can be scrubbed out of what a child prints.
 
         Short values are skipped. A one-character secret would match
@@ -911,7 +944,7 @@ class Interpreter:
         if plaintext and len(plaintext) >= 4:
             self.revealed[plaintext] = name
 
-    def mask(self, text):
+    def mask(self, text: str) -> str | Sealed:
         """Re-seal a secret a child printed back, rather than deleting it.
 
         The leak is ordinary: `psql` answers `authentication failed for user
@@ -940,11 +973,11 @@ class Interpreter:
         """
         if not text or not self.revealed:
             return text
-        segments = [(text, None)]
+        segments: list[Span] = [(text, None)]
         for plaintext, name in self.revealed.items():
             if not plaintext:
                 continue
-            out = []
+            out: list[Span] = []
             for chunk, origin in segments:
                 if origin is not None or plaintext not in chunk:
                     out.append((chunk, origin))
@@ -960,12 +993,12 @@ class Interpreter:
             return text
         return Sealed(segments=segments)
 
-    def mask_text(self, text):
+    def mask_text(self, text: str) -> str:
         """The same, as plain text, for a stream being written right now."""
         masked = self.mask(text)
         return to_text(masked) if isinstance(masked, Sealed) else text
 
-    def check_hosts(self, argv, line):
+    def check_hosts(self, argv: list[str], line: int) -> None:
         """Refuse a command whose actual destination the policy forbids.
 
         The static check reads the script; this reads the argument vector in
@@ -979,8 +1012,7 @@ class Interpreter:
         """
         if self.host_rules is None:
             return
-        from .audit import (Command, hosts_in, NETWORK_PROGRAMS,
-                            unread_destination)
+        from .audit import NETWORK_PROGRAMS, Command, hosts_in, unread_destination
 
         forbidden, allowed = self.host_rules
         program = os.path.basename(argv[0]) if argv else ""
@@ -1021,7 +1053,7 @@ class Interpreter:
                 hint="write each destination as a full URL, "
                      "https://host/path")
 
-    def guard(self, action, path, line):
+    def guard(self, action: str, path: str, line: int) -> None:
         """Check one of frost's own file operations against the boundary.
 
         Enforced here rather than by the kernel, because this never becomes a
@@ -1036,7 +1068,7 @@ class Interpreter:
         except SandboxError as e:
             raise FrostError(e.msg, line, hint=e.hint)
 
-    def eval_timeout(self, node):
+    def eval_timeout(self, node: A.Run | A.Pipe) -> float | None:
         if node.timeout is None:
             return None
         seconds = to_number(self.eval(node.timeout), node.line)
@@ -1044,7 +1076,7 @@ class Interpreter:
             raise FrostError("a timeout must be greater than zero", node.line)
         return seconds
 
-    def child_folder(self, node):
+    def child_folder(self, node: A.Run | A.Pipe) -> str:
         """Where a child process should run: its own folder, or the script's."""
         if node.folder is None:
             return self.cwd
@@ -1055,9 +1087,9 @@ class Interpreter:
                                   "can run in it")
         return path
 
-    def exec_Run(self, node):
+    def exec_Run(self, node: A.Run) -> None:
         program = to_text(self.eval(node.program))
-        args = []
+        args: list[str] = []
         for a in node.args:
             v = self.eval(a)
             if isinstance(v, list):
@@ -1075,12 +1107,11 @@ class Interpreter:
         argv = [program] + args
         self.check_hosts(argv, node.line)
         folder = self.child_folder(node)
-        if self.sandbox is not None:
-            argv = self.confine(argv, node.line, folder)
+        argv = self.confine(argv, node.line, folder)
 
         if self.journal is not None:
-            return self.journal_run(node, program, argv, stdin_text, folder,
-                                    seconds)
+            return self.journal_run(self.journal, node, program, argv,
+                                    stdin_text, folder, seconds)
 
         ceiling = None if node.streaming else self.command_ceiling()
 
@@ -1166,14 +1197,14 @@ class Interpreter:
                 hint="if this failure is expected, write 'try to run ...' "
                      "and check 'the result'")
 
-    def exec_Pipe(self, node):
+    def exec_Pipe(self, node: A.Pipe) -> None:
         # Resolved before the stages, because confining one needs to know
         # where it will run.
         folder = self.child_folder(node)
         commands = []
         for stage in node.stages:
             program = to_text(self.eval(stage.program))
-            args = []
+            args: list[str] = []
             for a in stage.args:
                 v = self.eval(a)
                 if isinstance(v, list):
@@ -1182,8 +1213,7 @@ class Interpreter:
                     args.append(to_argument(v))
             argv = [program] + args
             self.check_hosts(argv, stage.line)
-            if self.sandbox is not None:
-                argv = self.confine(argv, stage.line, folder)
+            argv = self.confine(argv, stage.line, folder)
             commands.append((argv, stage.line))
 
         seconds = self.eval_timeout(node)
@@ -1200,12 +1230,12 @@ class Interpreter:
             text = to_argument(self.eval(node.stdin))
             if not text.endswith("\n"):
                 text += "\n"
-            feed = tempfile.TemporaryFile(mode="w+")
+            feed = tempfile.TemporaryFile(mode="w+")  # noqa: SIM115
             feed.write(text)
             feed.seek(0)
 
         procs = []
-        prev_stdout = feed
+        prev_stdout: IO[str] | None = feed
         try:
             for idx, (cmd, line) in enumerate(commands):
                 last = idx == len(commands) - 1
@@ -1288,13 +1318,13 @@ class Interpreter:
                 line,
                 hint="if this failure is expected, write 'try to pipe'")
 
-    def exec_If(self, node):
+    def exec_If(self, node: A.If) -> None:
         if truthy(self.eval(node.cond)):
             self.exec_block(node.then_block)
         elif node.else_block is not None:
             self.exec_block(node.else_block)
 
-    def exec_RepeatTimes(self, node):
+    def exec_RepeatTimes(self, node: A.RepeatTimes) -> None:
         count = int(to_number(self.eval(node.count), node.line))
         for _ in range(count):
             try:
@@ -1304,7 +1334,7 @@ class Interpreter:
             except ExitRepeatSignal:
                 break
 
-    def exec_RepeatWith(self, node):
+    def exec_RepeatWith(self, node: A.RepeatWith) -> None:
         start = to_number(self.eval(node.start), node.line)
         stop = to_number(self.eval(node.stop), node.line)
         step = to_number(self.eval(node.step), node.line) if node.step else None
@@ -1323,7 +1353,7 @@ class Interpreter:
                 break
             current += step
 
-    def exec_RepeatForEach(self, node):
+    def exec_RepeatForEach(self, node: A.RepeatForEach) -> None:
         # `repeat for each line in the standard input` is the shape of every
         # filter, and reading the whole stream first makes frost useless for
         # one that never ends: a tail, a log follow, anything piped from a
@@ -1342,7 +1372,7 @@ class Interpreter:
             except ExitRepeatSignal:
                 break
 
-    def stream_standard_input(self, node):
+    def stream_standard_input(self, node: A.RepeatForEach) -> None:
         """Run the loop body per line, as the lines arrive.
 
         Under a recording the text is still consumed lazily, but the whole of
@@ -1353,11 +1383,12 @@ class Interpreter:
             recorded = self.journal.standard_input(lambda: "")
             lines = recorded.split("\n") if recorded else []
             self._stdin_text = ""
-            return self.walk_lines(node, iter(lines))
+            self.walk_lines(node, lines)
+            return
 
-        consumed = []
+        consumed: list[str] = []
 
-        def source():
+        def source() -> Iterator[str]:
             stream = sys.stdin
             if stream is None:
                 return
@@ -1376,7 +1407,8 @@ class Interpreter:
         if exhausted:
             self._stdin_text = ""
 
-    def walk_lines(self, node, lines):
+    def walk_lines(self, node: A.RepeatForEach,
+                   lines: Iterable[str]) -> bool:
         """The loop body over an iterator of lines. True if it ran to the end."""
         for line in lines:
             self.set_var(node.var, line)
@@ -1388,7 +1420,7 @@ class Interpreter:
                 return False
         return True
 
-    def exec_RepeatWhile(self, node):
+    def exec_RepeatWhile(self, node: A.RepeatWhile) -> None:
         guard = 0
         while True:
             cond = truthy(self.eval(node.cond))
@@ -1406,7 +1438,7 @@ class Interpreter:
             if guard > 10_000_000:
                 raise FrostError("loop ran away", node.line)
 
-    def exec_RepeatForever(self, node):
+    def exec_RepeatForever(self, node: A.RepeatForever) -> None:
         while True:
             try:
                 self.exec_block(node.block)
@@ -1415,19 +1447,19 @@ class Interpreter:
             except ExitRepeatSignal:
                 break
 
-    def exec_ExitRepeat(self, node):
+    def exec_ExitRepeat(self, node: A.ExitRepeat) -> NoReturn:
         raise ExitRepeatSignal()
 
-    def exec_NextRepeat(self, node):
+    def exec_NextRepeat(self, node: A.NextRepeat) -> NoReturn:
         raise NextRepeatSignal()
 
-    def exec_Quit(self, node):
+    def exec_Quit(self, node: A.Quit) -> None:
         status = 0
         if node.status is not None:
             status = int(to_number(self.eval(node.status), node.line))
         raise QuitSignal(status)
 
-    def exec_HandlerDef(self, node):
+    def exec_HandlerDef(self, node: A.HandlerDef) -> None:
         self.handlers[node.name] = node
         # A handler defined inside a block exists once the block has run, as
         # it does in a single file. The per-file tables only list top-level
@@ -1438,18 +1470,18 @@ class Interpreter:
                 self.current_file, {})[node.name] = node
             self.handler_home.setdefault(id(node), self.current_file)
 
-    def exec_Return(self, node):
+    def exec_Return(self, node: A.Return) -> NoReturn:
         raise ReturnSignal(self.eval(node.expr) if node.expr else "")
 
-    def exec_Ensure(self, node):
+    def exec_Ensure(self, node: A.Ensure) -> None:
         # The cleanup runs later, by which point the current file may be a
         # different one, so it remembers where it came from.
         self.cleanups.append((node.block, self.current_file))
 
-    def exec_Use(self, node):
+    def exec_Use(self, node: A.Use) -> None:
         """Imports are resolved before anything runs; nothing happens here."""
 
-    def exec_Arith(self, node):
+    def exec_Arith(self, node: A.Arith) -> None:
         amount = to_number(self.eval(node.amount), node.line)
         current = to_number(self.read_target(node.target, node.line),
                             node.line)
@@ -1465,11 +1497,11 @@ class Interpreter:
             current /= amount
         self.write_target(node.target, current)
 
-    def exec_DeleteFile(self, node):
+    def exec_DeleteFile(self, node: A.DeleteFile) -> None:
         path = self.resolve_path(to_text(self.eval(node.path)))
         self.guard("delete", path, node.line)
 
-        def remove():
+        def remove() -> None:
             try:
                 os.remove(path)
             except FileNotFoundError:
@@ -1479,13 +1511,14 @@ class Interpreter:
             return self.journal.delete_file(node.line, path, remove)
         return remove()
 
-    def visible_handlers(self):
+    def visible_handlers(self) -> dict[str, A.HandlerDef]:
         """The names the code currently running is allowed to call."""
         if self.current_file is not None:
             return self.handler_tables.get(self.current_file, self.handlers)
         return self.handlers
 
-    def call_handler(self, name, args, line):
+    def call_handler(self, name: str, args: list[Value],
+                     line: int) -> Value:
         """Run a handler and return what it returned.
 
         Shared by the statement form, which lands the value in `it`, and the
@@ -1501,7 +1534,7 @@ class Interpreter:
             raise FrostError(
                 f"{name!r} expects {len(handler.params)} value(s) "
                 f"but got {len(args)}", line)
-        self.scopes.append(dict(zip(handler.params, args)))
+        self.scopes.append(dict(zip(handler.params, args, strict=True)))
         # While the handler runs, names resolve in the file that defined it.
         home = self.handler_home.get(id(handler), self.current_file)
         previous, self.current_file = self.current_file, home
@@ -1514,35 +1547,35 @@ class Interpreter:
             self.scopes.pop()
             self.current_file = previous
 
-    def exec_Call(self, node):
+    def exec_Call(self, node: A.Call) -> None:
         self.it = self.call_handler(
             node.name, [self.eval(a) for a in node.args], node.line)
 
     # -- expressions
 
-    def eval(self, node):
+    def eval(self, node: A.Node) -> Value:
         method = getattr(self, "eval_" + type(node).__name__, None)
         if method is None:
             raise FrostError(f"cannot evaluate {type(node).__name__}",
                              getattr(node, "line", None))
         return method(node)
 
-    def eval_Lit(self, node):
+    def eval_Lit(self, node: A.Lit) -> str | float | bool:
         return node.value
 
-    def eval_Var(self, node):
+    def eval_Var(self, node: A.Var) -> Value:
         return self.get_var(node.name, node.line)
 
-    def eval_ItRef(self, node):
+    def eval_ItRef(self, node: A.ItRef) -> Value:
         return self.it
 
-    def eval_ResultRef(self, node):
+    def eval_ResultRef(self, node: A.ResultRef) -> int:
         return self.result
 
-    def eval_ArgList(self, node):
+    def eval_ArgList(self, node: A.ArgList) -> list[str]:
         return list(self.argv)
 
-    def exec_Wait(self, node):
+    def exec_Wait(self, node: A.Wait) -> None:
         """Sleep, unless this is a replay, then the wait is already known to
         have happened and re-serving it would only make the replay slow."""
         seconds = to_number(self.eval(node.seconds), node.line)
@@ -1553,23 +1586,22 @@ class Interpreter:
             return
         self.journal.wait(node.line, seconds, time.sleep)
 
-    def eval_FolderExists(self, node):
+    def eval_FolderExists(self, node: A.FolderExists) -> bool:
         path = self.resolve_path(to_text(self.eval(node.path)))
-        if self.sandbox is not None:
-            self.sandbox.check_read(path, node.line)
+        self.guard("read", path, node.line)
         return os.path.isdir(path)
 
-    def eval_Padded(self, node):
+    def eval_Padded(self, node: A.Padded) -> str:
         text = to_text(self.eval(node.value))
         width = int(to_number(self.eval(node.width), node.line))
         if width < 0:
             raise FrostError("a width cannot be negative", node.line)
         return text.rjust(width) if node.side == "left" else text.ljust(width)
 
-    def eval_DurationOf(self, node):
+    def eval_DurationOf(self, node: A.DurationOf) -> str:
         return human_duration(to_number(self.eval(node.seconds), node.line))
 
-    def eval_EachRef(self, node):
+    def eval_EachRef(self, node: A.EachRef) -> Value:
         if not self._each:
             raise FrostError(
                 "'each' has no value here", node.line,
@@ -1578,7 +1610,7 @@ class Interpreter:
                      "second word of each")
         return self._each[-1]
 
-    def eval_SortedBy(self, node):
+    def eval_SortedBy(self, node: A.SortedBy) -> list[Value]:
         """Sort by a computed key rather than by the whole value.
 
         The key is evaluated once per item with `each` bound to it, and the
@@ -1595,9 +1627,9 @@ class Interpreter:
                 self._each.pop()
         order = sort_key(keys)
         return [item for _, item in
-                sorted(zip(keys, items), key=lambda pair: order(pair[0]))]
+                sorted(zip(keys, items, strict=True), key=lambda pair: order(pair[0]))]
 
-    def eval_RunIdRef(self, node):
+    def eval_RunIdRef(self, node: A.RunIdRef) -> str:
         """Recorded, so a replay reports the run it is replaying.
 
         Serving a fresh id would make every replay of a script that stamps one
@@ -1608,22 +1640,22 @@ class Interpreter:
             return self.run_id
         return self.journal.run_id(node.line, self.run_id)
 
-    def eval_ErrorRef(self, node):
+    def eval_ErrorRef(self, node: A.ErrorRef) -> Value:
         return self.error_output
 
-    def eval_EmptyRecord(self, node):
+    def eval_EmptyRecord(self, node: A.EmptyRecord) -> S.Record:
         return S.new_record()
 
-    def eval_FieldRef(self, node):
+    def eval_FieldRef(self, node: A.FieldRef) -> Value:
         return S.field(self.eval(node.source), self.eval(node.key), node.line)
 
-    def eval_KeysOf(self, node):
+    def eval_KeysOf(self, node: A.KeysOf) -> list[str]:
         return S.keys_of(self.eval(node.expr), node.line)
 
-    def eval_ValuesOf(self, node):
+    def eval_ValuesOf(self, node: A.ValuesOf) -> list[Value]:
         return S.values_of(self.eval(node.expr), node.line)
 
-    def eval_JsonOf(self, node):
+    def eval_JsonOf(self, node: A.JsonOf) -> Value:
         try:
             return S.from_json(self.eval(node.expr))
         except S.JsonError as e:
@@ -1633,10 +1665,10 @@ class Interpreter:
                      "where JSON was expected: check 'the result' first, and "
                      "'the error output' to see what it said")
 
-    def eval_JsonTextOf(self, node):
+    def eval_JsonTextOf(self, node: A.JsonTextOf) -> str | Sealed:
         return S.to_json(self.eval(node.expr))
 
-    def eval_ClockRef(self, node):
+    def eval_ClockRef(self, node: A.ClockRef) -> str | float:
         """A clock reading, written down so a replay stays deterministic.
 
         A recording whose timestamps move every time it is replayed is not a
@@ -1647,17 +1679,17 @@ class Interpreter:
             return _read_clock(node.which)
         return self.journal.clock(node.line, node.which, _read_clock)
 
-    def eval_CurrentFolder(self, node):
+    def eval_CurrentFolder(self, node: A.CurrentFolder) -> str:
         return self.cwd
 
-    def eval_EnvRef(self, node):
+    def eval_EnvRef(self, node: A.EnvRef) -> str:
         name = to_text(self.eval(node.name))
         value = self.env.get(name, "")
         if self.journal is not None:
             return self.journal.env_read(node.line, name, value)
         return value
 
-    def eval_SecretEnvRef(self, node):
+    def eval_SecretEnvRef(self, node: A.SecretEnvRef) -> Sealed:
         name = to_text(self.eval(node.name))
         plaintext = self.env.get(name, "")
         self.remember_secret(name, plaintext)
@@ -1665,7 +1697,7 @@ class Interpreter:
             self.journal.note_secret(name, plaintext)
         return Sealed(plaintext, name)
 
-    def eval_SecretFileRef(self, node):
+    def eval_SecretFileRef(self, node: A.SecretFileRef) -> Sealed:
         path = to_text(self.eval(node.path))
         resolved = self.resolve_path(path)
         try:
@@ -1680,7 +1712,7 @@ class Interpreter:
         except IsADirectoryError:
             raise FrostError(f"{resolved!r} is a folder, not a file", node.line)
 
-    def eval_SecretRef(self, node):
+    def eval_SecretRef(self, node: A.SecretRef) -> Sealed:
         name = to_text(self.eval(node.name))
         if self.keystore is None:
             raise FrostError(
@@ -1701,7 +1733,7 @@ class Interpreter:
         except PermissionError as e:
             raise FrostError(str(e), node.line)
 
-    def eval_GlobalRef(self, node):
+    def eval_GlobalRef(self, node: A.GlobalRef) -> Value:
         if node.name not in self.globals:
             raise FrostError(
                 f"there is no global named {node.name!r}", node.line,
@@ -1709,11 +1741,11 @@ class Interpreter:
                      + node.name)
         return self.globals[node.name]
 
-    def eval_FileRef(self, node):
+    def eval_FileRef(self, node: A.FileRef) -> str:
         path = self.resolve_path(to_text(self.eval(node.path)))
         self.guard("read", path, node.line)
 
-        def read():
+        def read() -> str:
             try:
                 with open(path) as fh:
                     return fh.read().rstrip("\n")
@@ -1727,7 +1759,7 @@ class Interpreter:
             return self.journal.read_file(node.line, path, read)
         return read()
 
-    def eval_FileExists(self, node):
+    def eval_FileExists(self, node: A.FileExists) -> bool:
         inner = node.path
         if isinstance(inner, A.FileRef):
             path = to_text(self.eval(inner.path))
@@ -1739,18 +1771,18 @@ class Interpreter:
                 node.line, resolved, lambda: os.path.exists(resolved))
         return os.path.exists(resolved)
 
-    def eval_UnaryOp(self, node):
+    def eval_UnaryOp(self, node: A.UnaryOp) -> float | bool:
         if node.op == "not":
             return not truthy(self.eval(node.operand))
         return -to_number(self.eval(node.operand), node.line)
 
-    def eval_Logical(self, node):
+    def eval_Logical(self, node: A.Logical) -> bool:
         left = truthy(self.eval(node.left))
         if node.op == "and":
             return left and truthy(self.eval(node.right))
         return left or truthy(self.eval(node.right))
 
-    def eval_BinOp(self, node):
+    def eval_BinOp(self, node: A.BinOp) -> Value:
         left = self.eval(node.left)
         right = self.eval(node.right)
         if node.op in ("&", "&&"):
@@ -1791,7 +1823,7 @@ class Interpreter:
             return finite(a / b, node.line)
         raise FrostError(f"unknown operator {node.op!r}", node.line)
 
-    def eval_Compare(self, node):
+    def eval_Compare(self, node: A.Compare) -> bool:
         left = self.eval(node.left)
 
         # Comparisons see through the seal. A comparison yields one bit, and
@@ -1799,12 +1831,12 @@ class Interpreter:
         # config is exactly the kind of check a careful script does. Comparing
         # the markers instead would silently answer the wrong question, every
         # secret would look equal to every other.
-        def text(value):
+        def text(value: Value) -> str:
             return to_text(reveal(value))
 
         if node.op == "is empty":
             return text(left).strip() == ""
-        if node.op == "is not empty":
+        if node.right is None:             # `is not empty`
             return text(left).strip() != ""
 
         right = self.eval(node.right)
@@ -1830,6 +1862,8 @@ class Interpreter:
             if node.op == "is not":
                 return not hmac.compare_digest(text(left), text(right))
 
+        a: Any
+        b: Any
         if is_numberish(left) and is_numberish(right):
             a, b = to_number(left), to_number(right)
         else:
@@ -1849,30 +1883,30 @@ class Interpreter:
             return a <= b
         raise FrostError(f"unknown comparison {node.op!r}", node.line)
 
-    def eval_Matches(self, node):
+    def eval_Matches(self, node: A.Matches) -> bool:
         subject = to_text(self.eval(node.subject))
         pattern = to_text(self.eval(node.pattern))
         rx = self.compile_pattern(pattern, node.line)
         return self.record_match(rx.search(subject))
 
-    def eval_IsLike(self, node):
+    def eval_IsLike(self, node: A.IsLike) -> bool:
         subject = to_text(self.eval(node.subject))
         pattern = to_text(self.eval(node.pattern))
         return fnmatch.fnmatchcase(subject, pattern)
 
-    def eval_MatchGroups(self, node):
+    def eval_MatchGroups(self, node: A.MatchGroups) -> list[str]:
         return list(self.match_groups)
 
-    def eval_WholeMatch(self, node):
+    def eval_WholeMatch(self, node: A.WholeMatch) -> str:
         return self.whole_match
 
-    def eval_EveryMatch(self, node):
+    def eval_EveryMatch(self, node: A.EveryMatch) -> list[str]:
         pattern = to_text(self.eval(node.pattern))
         source = to_text(self.eval(node.source))
         rx = self.compile_pattern(pattern, node.line)
         return [m.group(0) for m in rx.finditer(source)]
 
-    def exec_Replace(self, node):
+    def exec_Replace(self, node: A.Replace) -> None:
         pattern = to_text(self.eval(node.pattern))
         replacement = to_text(self.eval(node.replacement))
         current = to_text(self.read_target(node.target, node.line))
@@ -1887,18 +1921,18 @@ class Interpreter:
     # returning it would be silently wrong rather than safely refusing. A
     # length is a far smaller leak than a wrong answer.
 
-    def eval_LengthOf(self, node):
+    def eval_LengthOf(self, node: A.LengthOf) -> int:
         v = reveal(self.eval(node.source))
         if isinstance(v, list):
             return len(v)
         return len(to_text(v))
 
-    def eval_CountOf(self, node):
+    def eval_CountOf(self, node: A.CountOf) -> int:
         return len(as_chunks(reveal(self.eval(node.source)), node.kind))
 
-    def eval_StdInRef(self, node):
+    def eval_StdInRef(self, node: A.StdInRef) -> str:
         if self._stdin_text is None:
-            def read():
+            def read() -> str:
                 try:
                     return ("" if sys.stdin is None
                             else sys.stdin.read()).rstrip("\n")
@@ -1908,10 +1942,10 @@ class Interpreter:
                                 if self.journal is not None else read())
         return self._stdin_text
 
-    def eval_EmptyList(self, node):
+    def eval_EmptyList(self, node: A.EmptyList) -> list[Value]:
         return []
 
-    def eval_SplitBy(self, node):
+    def eval_SplitBy(self, node: A.SplitBy) -> list[Value]:
         separator = to_text(self.eval(node.separator))
         if separator == "":
             raise FrostError("cannot split on an empty separator", node.line,
@@ -1921,7 +1955,7 @@ class Interpreter:
         parts = to_text(reveal(source)).split(separator)
         return [seal_like(source, p) for p in parts]
 
-    def eval_JoinedBy(self, node):
+    def eval_JoinedBy(self, node: A.JoinedBy) -> Value:
         separator = to_text(self.eval(node.separator))
         source = self.eval(node.source)
         items = as_list(reveal(source))
@@ -1929,12 +1963,12 @@ class Interpreter:
         joined = separator.join(to_text(reveal(p)) for p in items)
         return seal_like(sealed, joined) if sealed is not None else joined
 
-    def eval_ChunkList(self, node):
+    def eval_ChunkList(self, node: A.ChunkList) -> list[Value]:
         source = self.eval(node.source)
         parts = as_chunks(reveal(source), node.kind)
         return [seal_like(source, p) for p in parts]
 
-    def eval_Transform(self, node):
+    def eval_Transform(self, node: A.Transform) -> Value:
         source = self.eval(node.source)
         value = reveal(source)          # transformed text keeps the seal
         op = node.op
@@ -1945,7 +1979,7 @@ class Interpreter:
         if op == "trimmed":
             return seal_like(source, to_text(value).strip())
         if op == "rounded":
-            return int(round(to_number(value, node.line)))
+            return round(to_number(value, node.line))
         if op == "absolute":
             return abs(to_number(value, node.line))
 
@@ -1967,7 +2001,7 @@ class Interpreter:
             return out
         raise FrostError(f"unknown transformation {op!r}", node.line)
 
-    def eval_Aggregate(self, node):
+    def eval_Aggregate(self, node: A.Aggregate) -> float:
         items = as_list(self.eval(node.source))
         if not items:
             raise FrostError(
@@ -1985,7 +2019,7 @@ class Interpreter:
             return sum(numbers) / len(numbers)
         raise FrostError(f"unknown aggregate {node.op!r}", node.line)
 
-    def eval_FuncCall(self, node):
+    def eval_FuncCall(self, node: A.FuncCall) -> Value:
         if not node.args and node.name not in self.visible_handlers():
             # `the frobnitz` with no handler of that name was never a call;
             # it was a mistyped property. Say so, as the parser would.
@@ -1997,12 +2031,12 @@ class Interpreter:
         return self.call_handler(node.name, [self.eval(a) for a in node.args],
                                  node.line)
 
-    def eval_Chunk(self, node):
+    def eval_Chunk(self, node: A.Chunk) -> Value:
         source = self.eval(node.source)
         # A word of a password is still part of a password.
         return seal_like(source, self.chunk_of(node, reveal(source)))
 
-    def chunk_of(self, node, source):
+    def chunk_of(self, node: A.Chunk, source: Value) -> Value:
         parts = as_chunks(source, node.kind)
         n = len(parts)
 
@@ -2013,8 +2047,7 @@ class Interpreter:
                 return parts[-1]
             if node.start == "middle":
                 return parts[(n - 1) // 2]
-            if node.start == "any":
-                return random.choice(parts)
+            return random.choice(parts)         # `any`
 
         start = int(to_number(self.eval(node.start), node.line))
         if start < 0:
@@ -2036,7 +2069,7 @@ class Interpreter:
 
     # -- helpers
 
-    def resolve_path(self, path):
+    def resolve_path(self, path: str) -> str:
         expanded = os.path.expanduser(path)
         if os.path.isabs(expanded):
             return expanded

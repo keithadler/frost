@@ -49,8 +49,8 @@ def slug(title):
 def samples_in_page():
     with open(os.path.join(HERE, "play.html")) as fh:
         page = fh.read()
-    found = re.search(r"var SRC = \{.*?\}, SAMPLES = (\[.*?\]), POLICY = ",
-                      page, re.S)
+    found = re.search(r"const SRC = \{.*?\}, SAMPLES = (\[.*?\]), POLICY = ",
+                      page, re.DOTALL)
     if not found:
         raise SystemExit("play.html no longer carries its embedded samples")
     return json.loads(found.group(1))

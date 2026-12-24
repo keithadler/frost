@@ -41,6 +41,12 @@ inputs:
     required: false
     default: ""
 
+# Inputs reach the shell as environment variables, never as `${{ }}` inside a
+# script. The second form pastes the text into the program before bash reads
+# it, so an input holding `$(...)` ran: the injection frost exists to rule
+# out, in the action that installs frost. $SCRIPTS is unquoted on purpose,
+# because splitting and globbing it is what the input is for, and neither one
+# runs anything.
 runs:
   using: composite
   steps:
@@ -50,9 +56,15 @@ runs:
       # keithadler/frost@v0.7.0` installs exactly the frost that shipped with
       # v0.7.0. The first draft defaulted to a PyPI name that does not exist,
       # which would have failed on line one for every user.
+      env:
+        VERSION: ${{ inputs.version }}
       run: |
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+          echo "::error::frost needs Python 3.11 or newer; add actions/setup-python before this step"
+          exit 1
+        fi
         python3 -m pip install --quiet --upgrade pip
-        target="${{ inputs.version }}"
+        target="$VERSION"
         if [ -z "$target" ]; then target="$GITHUB_ACTION_PATH"; fi
         python3 -m pip install --quiet "$target"
         frost --version
@@ -61,11 +73,13 @@ runs:
       shell: bash
       # Every script, not the first failure: a reviewer wants the whole list
       # in one pass, not one error per push.
+      env:
+        SCRIPTS: ${{ inputs.scripts }}
       run: |
         set -uo pipefail
         failed=0
         shopt -s globstar nullglob
-        for script in ${{ inputs.scripts }}; do
+        for script in $SCRIPTS; do
           if ! frost --check "$script"; then failed=1; fi
         done
         exit $failed
@@ -74,10 +88,12 @@ runs:
       shell: bash
       # Printed, never gating. The manifest is for the human reading the run;
       # the gate is the policy, which somebody wrote on purpose.
+      env:
+        SCRIPTS: ${{ inputs.scripts }}
       run: |
         set -uo pipefail
         shopt -s globstar nullglob
-        for script in ${{ inputs.scripts }}; do
+        for script in $SCRIPTS; do
           echo "::group::$script"
           frost --explain "$script" || true
           echo "::endgroup::"
@@ -92,7 +108,7 @@ runs:
           {
             echo "## What these scripts can do"
             echo
-            for script in ${{ inputs.scripts }}; do
+            for script in $SCRIPTS; do
               echo "<details><summary><code>$script</code></summary>"
               echo
               echo '```'
@@ -107,12 +123,15 @@ runs:
     - name: Enforce the policy
       if: inputs.policy != ''
       shell: bash
+      env:
+        POLICY: ${{ inputs.policy }}
+        SCRIPTS: ${{ inputs.scripts }}
       run: |
         set -uo pipefail
         failed=0
         shopt -s globstar nullglob
-        for script in ${{ inputs.scripts }}; do
-          if ! frost --policy "${{ inputs.policy }}" --check "$script"; then
+        for script in $SCRIPTS; do
+          if ! frost --policy "$POLICY" --check "$script"; then
             failed=1
           fi
         done
@@ -137,11 +156,13 @@ runs:
     - name: Collect findings as SARIF
       if: inputs.sarif == 'true'
       shell: bash
+      env:
+        SCRIPTS: ${{ inputs.scripts }}
       run: |
         set -uo pipefail
         shopt -s globstar nullglob
         mkdir -p .frost-sarif
-        for script in ${{ inputs.scripts }}; do
+        for script in $SCRIPTS; do
           safe="${script//\//_}"
           frost --explain --sarif "$script" > ".frost-sarif/${safe}.sarif" \
             || frost --check --sarif "$script" > ".frost-sarif/${safe}.sarif" \
@@ -160,7 +181,7 @@ runs:
 
     - name: Upload the findings
       if: inputs.sarif == 'true'
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
       with:
         sarif_file: frost.sarif
         category: frost

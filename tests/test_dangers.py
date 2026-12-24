@@ -1,9 +1,16 @@
 """The standing danger checks that apply with no policy at all."""
 
-from frostlang.audit import (find_dangers, summarise, verdict, classify_path,
-                             Finding, parse_policy, check)
+from helpers import caps_for, dangers_for, example, titles
 
-from helpers import caps_for, dangers_for, titles, example
+from frostlang.audit import (
+    check,
+    classify_path,
+    describe,
+    find_dangers,
+    parse_policy,
+    summarise,
+    verdict,
+)
 
 
 def test_rm_rf_is_a_danger():
@@ -145,3 +152,14 @@ def test_the_three_demo_scripts_land_as_intended():
         caps = caps_for(example(name))
         got = verdict(find_dangers(caps), check(caps, rules))
         assert got == want, f"{name}: expected {want}, got {got}"
+
+
+def test_a_computed_exit_status_beside_a_literal_one_is_described():
+    """The auditor is total. Sorting the statuses compared a string with the
+    None that stands for a computed one, and `--explain` was a traceback."""
+    source = ('if "a" is "b" then quit with status 3\n'
+              'quit with status (1 + 1)\n')
+    caps = caps_for(source)
+    summarise(caps)
+    assert "status 3" in describe(caps)
+    assert "status (built at runtime)" in describe(caps)

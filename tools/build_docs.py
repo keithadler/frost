@@ -15,7 +15,7 @@ import markdown
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from frostlang.parser import HARD_WORDS, CHUNK_SINGULAR, CHUNK_PLURAL, ORDINALS
+from frostlang.parser import CHUNK_PLURAL, CHUNK_SINGULAR, HARD_WORDS, ORDINALS
 
 OUT = os.path.join(HERE, "docs.html")
 
@@ -40,7 +40,7 @@ def convert(path):
         text = fh.read()
     # Drop the top H1 and the hand-written contents list; the sidebar replaces it.
     text = re.sub(r"\A#\s+.*?\n", "", text, count=1)
-    text = re.sub(r"##\s+Contents\n(.*?)(?=\n---)", "", text, flags=re.S)
+    text = re.sub(r"##\s+Contents\n(.*?)(?=\n---)", "", text, flags=re.DOTALL)
     md = markdown.Markdown(extensions=["fenced_code", "tables", "attr_list"])
     return md.convert(text)
 
@@ -57,7 +57,7 @@ def add_anchors(html, prefix):
             entries.append({"id": anchor, "label": label})
         return f'<h{level} id="{anchor}">{inner}</h{level}>'
 
-    html = re.sub(r"<h([23])>(.*?)</h\1>", repl, html, flags=re.S)
+    html = re.sub(r"<h([23])>(.*?)</h\1>", repl, html, flags=re.DOTALL)
     return html, entries
 
 

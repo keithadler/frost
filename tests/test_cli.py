@@ -19,8 +19,7 @@ import subprocess
 import sys
 
 import pytest
-
-from helpers import REPO, EXAMPLES
+from helpers import EXAMPLES, REPO
 
 FROST = os.path.join(REPO, "frost")
 

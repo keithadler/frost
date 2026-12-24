@@ -30,10 +30,18 @@ twenty minutes of policy archaeology when they do not.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from .audit import NOT_IN_ALLOW_LIST
 
+if TYPE_CHECKING:
+    from .audit import PolicyFinding, Rule
 
-def _scope(kind, subject):
+
+
+def _scope(kind: str, subject: str) -> str:
     """What a change to this rule would permit beyond the script at hand."""
     if kind == "run":
         return (f"every command running {subject!r}, in every script this "
@@ -51,7 +59,8 @@ def _scope(kind, subject):
     return "more than this script, wherever this policy applies"
 
 
-def _suggestion(finding, rules):
+def _suggestion(finding: PolicyFinding,
+                rules: list[Rule]) -> tuple[str | None, str, str]:
     """The narrowest change that would clear one refusal, and its blast radius.
 
     Narrowest is not the same as small. Where a rule can be tightened rather
@@ -59,9 +68,10 @@ def _suggestion(finding, rules):
     only "a", "b"` is a smaller change than deleting the rule and a reviewer
     who is only shown the deletion will take it.
     """
-    rule = getattr(finding, "rule", None)
-    kind = getattr(rule, "kind", None) or ""
-    subject = getattr(rule, "subject", "") or ""
+    rule = finding.rule
+    if rule is None:
+        return (None, "no mechanical change clears this", "")
+    kind, subject = rule.kind, rule.subject or ""
 
     # Only a refusal that names a real subject can be repaired by widening
     # the list. Asking that positively, rather than trying to recognise the
@@ -99,10 +109,16 @@ def _suggestion(finding, rules):
                 _scope("getenv", name))
 
     if kind == "count":
-        return (f"require at most {finding.count} {rule.noun}"
-                if getattr(finding, "count", None) is not None else None,
+        # The finding opens with how many there were. Not `finding.count`,
+        # which is the method every tuple has.
+        found = int(finding.what.split(" ", 1)[0])
+        if rule.low is not None and found < rule.low:
+            return (f"require at least {found} {rule.noun}",
+                    f"lower the minimum on {rule.noun}",
+                    _scope("count", rule.noun or ""))
+        return (f"require at most {found} {rule.noun}",
                 f"raise the limit on {rule.noun}",
-                _scope("count", rule.noun))
+                _scope("count", rule.noun or ""))
 
     if kind in ("run", "read", "write", "delete", "getenv", "setenv",
                 "readsecret", "reach", "chfolder"):
@@ -114,13 +130,14 @@ def _suggestion(finding, rules):
         line = (f'forbid {verb} "{subject}"' if subject and subject != "*"
                 else f"forbid {verb}")
         return (f"narrow or remove:  {line}",
-                f"the rule as written refuses this outright",
+                "the rule as written refuses this outright",
                 _scope(kind, subject or "it"))
 
     return (None, "no mechanical change clears this", "")
 
 
-def explain_refusals(findings, rules, automated=False):
+def explain_refusals(findings: list[PolicyFinding], rules: list[Rule],
+                     automated: bool = False) -> str:
     """A report on what a policy would have to permit. Never a patch."""
     blocked = [f for f in findings if f.severity == "forbid"]
     if not blocked:

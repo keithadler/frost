@@ -56,14 +56,15 @@ across four scripts in one repository.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import hashlib
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any
 
 from . import ast as A
-from .lexer import LexError
-from .parser import parse, ParseError
+from .parser import parse
 
 LOCK_SUFFIX = ".lock"
 
@@ -75,7 +76,8 @@ class ModuleError(Exception):
     reports like every other refusal rather than as a bare exception.
     """
 
-    def __init__(self, msg, path=None, line=None, hint=None):
+    def __init__(self, msg: str, path: str | None = None,
+                 line: int | None = None, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.path = path
@@ -92,19 +94,19 @@ class Ceiling:
     that later grows a network call breaks the build at the import site
     instead of quietly widening the manifest.
     """
-    programs: List[str] = field(default_factory=list)
-    reads: List[str] = field(default_factory=list)
-    writes: List[str] = field(default_factory=list)
-    deletes: List[str] = field(default_factory=list)
-    env: List[str] = field(default_factory=list)
-    secrets: List[str] = field(default_factory=list)
+    programs: list[str] = field(default_factory=list)
+    reads: list[str] = field(default_factory=list)
+    writes: list[str] = field(default_factory=list)
+    deletes: list[str] = field(default_factory=list)
+    env: list[str] = field(default_factory=list)
+    secrets: list[str] = field(default_factory=list)
     change_folder: bool = False
 
-    def is_empty(self):
+    def is_empty(self) -> bool:
         return not (self.programs or self.reads or self.writes or self.deletes
                     or self.env or self.secrets or self.change_folder)
 
-    def describe(self):
+    def describe(self) -> str:
         parts = []
         for label, values in (("run", self.programs), ("read", self.reads),
                               ("write", self.writes), ("delete", self.deletes),
@@ -124,10 +126,11 @@ class Module:
     absolute: str
     source: str
     digest: str
-    tree: list
+    tree: list[A.Node]
     is_entry: bool = False
     # (imported path, line, names, ceiling) for each `use` in this file.
-    imports: List[tuple] = field(default_factory=list)
+    imports: list[tuple[str, int, list[str], Ceiling | None]] = field(
+        default_factory=list)
 
 
 @dataclass
@@ -135,21 +138,21 @@ class Program:
     """An entry script and the transitive closure of what it imports."""
     entry: str
     root: str                       # the entry's directory; nothing above it
-    modules: Dict[str, Module] = field(default_factory=dict)
-    order: List[str] = field(default_factory=list)   # dependencies first
+    modules: dict[str, Module] = field(default_factory=dict)
+    order: list[str] = field(default_factory=list)   # dependencies first
 
     @property
-    def entry_module(self):
+    def entry_module(self) -> Module:
         return self.modules[self.entry]
 
     @property
-    def tree(self):
+    def tree(self) -> list[A.Node]:
         return self.entry_module.tree
 
-    def digests(self):
+    def digests(self) -> dict[str, str]:
         return {path: self.modules[path].digest for path in sorted(self.modules)}
 
-    def imported_by(self, path):
+    def imported_by(self, path: str) -> list[tuple[str, int]]:
         """Every (importer, line) that pulls in `path`."""
         return [(m.path, line) for m in self.modules.values()
                 for imported, line, _, _ in m.imports if imported == path]
@@ -157,7 +160,8 @@ class Program:
 
 # ------------------------------------------------------------- resolution
 
-def resolve(importing_path, spec, root, line):
+def resolve(importing_path: str, spec: str, root: str,
+            line: int) -> tuple[str, str]:
     """Turn one import string into one file, or refuse.
 
     Relative to the importing file, never above `root`, never absolute.
@@ -204,7 +208,7 @@ def resolve(importing_path, spec, root, line):
 
 # ------------------------------------------------------------- validation
 
-def check_declarations_only(tree, path):
+def check_declarations_only(tree: list[A.Node], path: str) -> None:
     """A module may define handlers, and import, and nothing else.
 
     `use` counts as a declaration because it cannot do anything: by this same
@@ -222,40 +226,26 @@ def check_declarations_only(tree, path):
                      "which is the thing this design refuses")
 
 
-def imports_of(tree):
+def imports_of(tree: list[A.Node]) -> list[A.Use]:
     """The `use` statements of a file, in order.
 
     Only at the top level: an import inside a handler or a loop would be a
     conditional import, and the graph has to be knowable without running.
     """
-    found = []
+    found = [node for node in tree if isinstance(node, A.Use)]
     for statement in tree:
-        if isinstance(statement, A.Use):
-            found.append(statement)
-
-    def refuse_nested(node, depth=0):
-        if isinstance(node, list):
-            for item in node:
-                refuse_nested(item, depth)
-            return
-        if isinstance(node, A.Use) and depth > 0:
-            raise ModuleError(
-                "an import cannot be inside a block", line=node.line,
-                hint="every import sits at the top level, so the whole graph "
-                     "is known before anything runs")
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    refuse_nested(value, depth + 1)
-
-    refuse_nested(tree)
+        for node in A.walk(A.children(statement)):
+            if isinstance(node, A.Use):
+                raise ModuleError(
+                    "an import cannot be inside a block", line=node.line,
+                    hint="every import sits at the top level, so the whole "
+                         "graph is known before anything runs")
     return found
 
 
 # ----------------------------------------------------------------- loading
 
-def read_source(absolute, spec, line):
+def read_source(absolute: str, spec: str, line: int | None) -> str:
     try:
         with open(absolute) as fh:
             return fh.read()
@@ -272,7 +262,7 @@ def read_source(absolute, spec, line):
                           f"{e.start}", line=line)
 
 
-def load(entry_path, source=None):
+def load(entry_path: str, source: str | None = None) -> Program:
     """Read, parse and validate the whole closure, once.
 
     `source` supplies the entry file's text instead of reading it, for a
@@ -297,7 +287,7 @@ def load(entry_path, source=None):
     return program
 
 
-def _resolve_names(program):
+def _resolve_names(program: Program) -> None:
     """Check every handler call against the calling file's own table.
 
     Done here rather than at parse time because a file's legal names are its
@@ -310,8 +300,9 @@ def _resolve_names(program):
         resolve_calls(module.tree, extra_names=tables[path].keys())
 
 
-def _load_file(program, relative, absolute, is_entry=False, spec=None,
-               line=None, source=None):
+def _load_file(program: Program, relative: str, absolute: str,
+               is_entry: bool = False, spec: str | None = None,
+               line: int | None = None, source: str | None = None) -> Module:
     if relative in program.modules:
         return program.modules[relative]
 
@@ -346,11 +337,12 @@ def _load_file(program, relative, absolute, is_entry=False, spec=None,
     return module
 
 
-def _order(program):
+def _order(program: Program) -> None:
     """Topological order, dependencies first. Refuses cycles."""
-    order, state = [], {}
+    order: list[str] = []
+    state: dict[str, str] = {}
 
-    def visit(path, trail):
+    def visit(path: str, trail: list[str]) -> None:
         mark = state.get(path)
         if mark == "done":
             return
@@ -370,7 +362,7 @@ def _order(program):
     program.order = order
 
 
-def _check_name_collisions(program):
+def _check_name_collisions(program: Program) -> None:
     """Two imports may not bring in the same name, and none may shadow a local.
 
     With a flat handler table one module silently replaces another's handler,
@@ -379,7 +371,7 @@ def _check_name_collisions(program):
     """
     for module in program.modules.values():
         local = {s.name for s in module.tree if isinstance(s, A.HandlerDef)}
-        seen = {}
+        seen: dict[str, str] = {}
         for imported, line, names, _ in module.imports:
             exported = {s.name for s in program.modules[imported].tree
                         if isinstance(s, A.HandlerDef)}
@@ -405,7 +397,7 @@ def _check_name_collisions(program):
 
 # -------------------------------------------------------- handler binding
 
-def handler_tables(program):
+def handler_tables(program: Program) -> dict[str, dict[str, A.HandlerDef]]:
     """name -> HandlerDef for each file, resolved lexically.
 
     A handler defined in a module calls its own file's handlers, whether or
@@ -425,7 +417,7 @@ def handler_tables(program):
     return tables
 
 
-def owning_file(program):
+def owning_file(program: Program) -> dict[int, str]:
     """id(HandlerDef) -> the file that defines it, for lexical lookup."""
     owner = {}
     for path, module in program.modules.items():
@@ -437,11 +429,11 @@ def owning_file(program):
 
 # ---------------------------------------------------------------- locking
 
-def lock_path(entry_path):
+def lock_path(entry_path: str) -> str:
     return entry_path + LOCK_SUFFIX
 
 
-def write_lock(program, path):
+def write_lock(program: Program, path: str) -> dict[str, Any]:
     import json
     payload = {"schema": 1, "entry": program.entry,
                "modules": program.digests()}
@@ -451,7 +443,7 @@ def write_lock(program, path):
     return payload
 
 
-def check_lock(program, path):
+def check_lock(program: Program, path: str) -> list[str]:
     """Every difference between the recorded digests and what was just read."""
     import json
     try:

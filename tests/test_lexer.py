@@ -1,10 +1,9 @@
 """Tokenising: comments, shebangs, string literals, escapes."""
 
 import pytest
-
-from frostlang.lexer import tokenize, LexError
-
 from helpers import out
+
+from frostlang.lexer import LexError, tokenize
 
 
 def test_comments_both_styles():

@@ -11,8 +11,16 @@ legal variable name; those are recognised contextually instead.
 """
 # SPDX-License-Identifier: MIT
 
-from .lexer import tokenize, Token
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, ClassVar
+
 from . import ast as A
+from .lexer import Token, tokenize
+
+if TYPE_CHECKING:
+    from .modules import Ceiling
+
 
 
 class ParseError(Exception):
@@ -25,8 +33,9 @@ class ParseError(Exception):
     for the two errors where "did you mean" is worth offering.
     """
 
-    def __init__(self, msg, line, hint=None, code=None, subject=None,
-                 candidates=()):
+    def __init__(self, msg: str, line: int, hint: str | None = None,
+                 code: str | None = None, subject: str | None = None,
+                 candidates: list[str] | set[str] | tuple[Any, ...] = ()) -> None:
         super().__init__(msg)
         self.msg = msg
         self.line = line
@@ -34,7 +43,7 @@ class ParseError(Exception):
         self.code = code
         self.subject = subject
         self.candidates = tuple(candidates)
-        self.offset = None
+        self.offset: int | None = None
 
 
 # Words that can never form part of an identifier.
@@ -81,7 +90,7 @@ ORDINALS = {
 
 # Shared with the policy checker, which compares a rule's bound against a
 # timeout written in whatever unit the script happened to use.
-TIME_UNITS = {
+TIME_UNITS: dict[str, float] = {
     "millisecond": 0.001, "milliseconds": 0.001, "ms": 0.001,
     "second": 1, "seconds": 1,
     "minute": 60, "minutes": 60,
@@ -102,7 +111,7 @@ CEILING_VERBS = {"run", "read", "write", "delete", "set", "change"}
 
 
 class Parser:
-    def __init__(self, src):
+    def __init__(self, src: str) -> None:
         self.toks = tokenize(src)
         self.i = 0
         # Whether the `if` just parsed was the single-line form, which is how
@@ -124,31 +133,32 @@ class Parser:
     def cur(self) -> Token:
         return self.toks[self.i]
 
-    def peek(self, offset=0) -> Token:
+    def peek(self, offset: int = 0) -> Token:
         j = self.i + offset
         return self.toks[j] if j < len(self.toks) else self.toks[-1]
 
-    def at_word(self, *words, offset=0):
+    def at_word(self, *words: str, offset: int = 0) -> bool:
         t = self.peek(offset)
         return t.kind == "WORD" and t.value in words
 
-    def at_op(self, *ops, offset=0):
+    def at_op(self, *ops: str, offset: int = 0) -> bool:
         t = self.peek(offset)
         return t.kind == "OP" and t.value in ops
 
-    def advance(self):
+    def advance(self) -> Token:
         t = self.cur
         self.i += 1
         return t
 
-    def expect_word(self, word, hint=None, code=None):
+    def expect_word(self, word: str, hint: str | None = None,
+                    code: str | None = None) -> Token:
         if not self.at_word(word):
             raise ParseError(
                 f"expected {word!r} but found {self.describe(self.cur)}",
                 self.cur.line, hint, code=code)
         return self.advance()
 
-    def expect_op(self, op):
+    def expect_op(self, op: str) -> Token:
         if not self.at_op(op):
             raise ParseError(
                 f"expected {op!r} but found {self.describe(self.cur)}",
@@ -156,21 +166,21 @@ class Parser:
         return self.advance()
 
     @staticmethod
-    def describe(t):
+    def describe(t: Token) -> str:
         if t.kind == "NL":
             return "end of line"
         if t.kind == "EOF":
             return "end of script"
         return repr(t.value)
 
-    def skip_newlines(self):
+    def skip_newlines(self) -> None:
         while self.cur.kind == "NL":
             self.advance()
 
-    def end_of_statement(self):
+    def end_of_statement(self) -> bool:
         return self.cur.kind in ("NL", "EOF")
 
-    def expect_end_of_statement(self):
+    def expect_end_of_statement(self) -> None:
         if not self.end_of_statement():
             raise ParseError(
                 f"unexpected {self.describe(self.cur)} at end of statement",
@@ -180,7 +190,7 @@ class Parser:
 
     # ---------------------------------------------------------------- program
 
-    def parse_program(self):
+    def parse_program(self) -> list[A.Node]:
         stmts = []
         self.skip_newlines()
         try:
@@ -195,9 +205,9 @@ class Parser:
             raise
         return stmts
 
-    def parse_block(self, *terminators):
+    def parse_block(self, *terminators: str) -> list[A.Node]:
         """Parse statements until `end <terminator>`. Does not consume `end`."""
-        stmts = []
+        stmts: list[A.Node] = []
         self.skip_newlines()
         while True:
             if self.cur.kind == "EOF":
@@ -213,7 +223,7 @@ class Parser:
 
     # ------------------------------------------------------------- statements
 
-    def parse_statement(self):
+    def parse_statement(self) -> A.Node:
         t = self.cur
         if t.kind != "WORD":
             raise ParseError(
@@ -257,11 +267,11 @@ class Parser:
 
     # put ------------------------------------------------------------------
 
-    def parse_put(self):
+    def parse_put(self) -> A.Put:
         line = self.advance().line          # 'put'
         expr = self.parse_expression()
         mode = "into"
-        target = None
+        target: A.Target | None = None
         if self.at_word("into", "before", "after"):
             mode = self.advance().value
             target = self.parse_target()
@@ -269,7 +279,7 @@ class Parser:
         self.expect_end_of_statement()
         return A.Put(expr, target, mode, fields, line)
 
-    def parse_optional_fields(self):
+    def parse_optional_fields(self) -> list[str] | None:
         """`with fields "status", "number"`: the shape the author claims.
 
         Two things follow from one declaration. The field names become
@@ -305,7 +315,7 @@ class Parser:
                 continue
             return names
 
-    def parse_wait(self):
+    def parse_wait(self) -> A.Wait:
         """`wait 3 seconds`: the unit is required, as it is for `within`.
 
         A bare number would read as 3 of something and mean milliseconds on
@@ -328,7 +338,7 @@ class Parser:
             amount = A.BinOp("*", amount, A.Lit(scale), line)
         return A.Wait(amount, line)
 
-    def parse_target(self):
+    def parse_target(self) -> A.Target:
         if self.at_word("standard"):
             self.advance()
             if self.at_word("output", "error"):
@@ -369,7 +379,7 @@ class Parser:
                      'the "key" of <record>')
         return A.VarTarget(self.parse_identifier(target_position=True))
 
-    def parse_assign_target(self):
+    def parse_assign_target(self) -> A.VarTarget | A.GlobalTarget:
         """A variable or an explicit global, for `add`/`subtract`/`replace`."""
         if self.at_word("the") and self.at_word("global", offset=1):
             self.advance()
@@ -377,7 +387,7 @@ class Parser:
             return A.GlobalTarget(self.parse_identifier(target_position=True))
         return A.VarTarget(self.parse_identifier(target_position=True))
 
-    def parse_identifier(self, target_position=False):
+    def parse_identifier(self, target_position: bool = False) -> str:
         """A run of non-keyword words joined by single spaces.
 
         In target position (after `into`) chunk nouns are not treated as the
@@ -385,7 +395,7 @@ class Parser:
         Genuinely reserved words are still rejected, with a message that says
         which word is the problem.
         """
-        words = []
+        words: list[str] = []
         first = True
         while self.cur.kind == "WORD":
             w = self.cur.value
@@ -393,13 +403,13 @@ class Parser:
                 break
             if self.reading_timeout and words and w in TIME_UNITS:
                 break                      # the unit closes the amount
-            if not first and not target_position:
-                # Stop before something that starts a new construct.
-                if w in CHUNK_SINGULAR or w in CHUNK_PLURAL:
-                    nxt = self.peek(1)
-                    if nxt.kind == "NUM" or (nxt.kind == "WORD"
-                                             and nxt.value in ORDINALS):
-                        break
+            # Stop before something that starts a new construct.
+            if (not first and not target_position
+                    and (w in CHUNK_SINGULAR or w in CHUNK_PLURAL)):
+                nxt = self.peek(1)
+                if nxt.kind == "NUM" or (nxt.kind == "WORD"
+                                         and nxt.value in ORDINALS):
+                    break
             words.append(self.advance().value)
             first = False
         if not words and self.at_word("global"):
@@ -428,7 +438,7 @@ class Parser:
 
     # run / pipe -----------------------------------------------------------
 
-    def parse_run(self, checked=True):
+    def parse_run(self, checked: bool = True) -> A.Run:
         line = self.expect_word("run").line
         program = self.parse_expression()
         args = []
@@ -445,7 +455,9 @@ class Parser:
         return A.Run(program, args, checked, timeout, stdin, folder,
                      streaming, line)
 
-    def parse_command_tail(self):
+    def parse_command_tail(
+            self,
+    ) -> tuple[A.Node | None, A.Node | None, A.Node | None, bool]:
         """The optional clauses that may follow a run or a pipe.
 
         `reading EXPR` puts text on the child's standard input, `in folder
@@ -488,7 +500,7 @@ class Parser:
                 continue
             return stdin, folder, timeout, streaming
 
-    def parse_optional_timeout(self):
+    def parse_optional_timeout(self) -> A.Node | None:
         """`within 30 seconds`: an optional tail on run and pipe."""
         if not self.at_word("within"):
             return None
@@ -498,26 +510,25 @@ class Parser:
             amount = self.parse_additive()
         finally:
             self.reading_timeout = False
-        scale = 1
-        if self.cur.kind == "WORD" and self.cur.value in TIME_UNITS:
-            scale = TIME_UNITS[self.advance().value]
-        else:
+        if not (self.cur.kind == "WORD" and self.cur.value in TIME_UNITS):
             raise ParseError(
                 "a timeout needs a unit", self.cur.line,
                 hint="try: within 30 seconds / within 2 minutes / "
                      "within 500 milliseconds",
                 code="timeout-needs-a-unit")
+        scale = TIME_UNITS[self.advance().value]
         if scale == 1:
             return amount
         return A.BinOp("*", amount, A.Lit(scale), amount.line)
 
-    def skip_continuation(self):
+    def skip_continuation(self) -> None:
         # Allow an argument list to wrap onto the next line after a comma.
         while self.cur.kind == "NL":
             self.advance()
 
     @staticmethod
-    def check_command_line_mistake(program, args, line):
+    def check_command_line_mistake(program: A.Node, args: list[A.Node],
+                                   line: int) -> None:
         """Catch `run "ls -la"`: the single most likely beginner error."""
         if isinstance(program, A.Lit) and isinstance(program.value, str):
             text = program.value
@@ -529,20 +540,20 @@ class Parser:
                     hint=f"did you mean:  {suggestion}",
                     code="run-takes-a-program-name")
 
-    def parse_try(self):
+    def parse_try(self) -> A.Run | A.Pipe:
         line = self.expect_word("try").line
         self.expect_word("to", hint="write 'try to run ...' or 'try to pipe'")
         if self.at_word("run"):
-            node = self.parse_run(checked=False)
-            node.line = line
-            return node
+            command = self.parse_run(checked=False)
+            command.line = line
+            return command
         if self.at_word("pipe"):
-            node = self.parse_pipe(checked=False)
-            node.line = line
-            return node
+            pipe = self.parse_pipe(checked=False)
+            pipe.line = line
+            return pipe
         raise ParseError("only 'run' and 'pipe' can be tried", line)
 
-    def parse_pipe(self, checked=True):
+    def parse_pipe(self, checked: bool = True) -> A.Pipe:
         line = self.expect_word("pipe").line
         stdin, folder, timeout, streaming = self.parse_command_tail()
         if streaming:
@@ -588,7 +599,7 @@ class Parser:
 
     # if -------------------------------------------------------------------
 
-    def parse_if(self):
+    def parse_if(self) -> A.If:
         line = self.expect_word("if").line
         cond = self.parse_expression()
         self.expect_word("then",
@@ -603,7 +614,7 @@ class Parser:
 
         self.expect_end_of_statement()
         then_block = self.parse_block("if")
-        else_block = None
+        else_block: list[A.Node] | None = None
 
         if self.at_word("else"):
             self.advance()
@@ -627,7 +638,7 @@ class Parser:
 
     # repeat ---------------------------------------------------------------
 
-    def parse_repeat(self):
+    def parse_repeat(self) -> A.Node:
         line = self.expect_word("repeat").line
 
         if self.at_word("forever"):
@@ -683,19 +694,19 @@ class Parser:
         self.close_repeat()
         return A.RepeatTimes(count, block, line)
 
-    def parse_loop_body(self):
+    def parse_loop_body(self) -> list[A.Node]:
         self.loop_depth += 1
         try:
             return self.parse_block("repeat")
         finally:
             self.loop_depth -= 1
 
-    def close_repeat(self):
+    def close_repeat(self) -> None:
         self.expect_word("end")
         self.expect_word("repeat")
         self.expect_end_of_statement()
 
-    def expect_chunk_noun(self):
+    def expect_chunk_noun(self) -> str:
         if self.cur.kind == "WORD":
             w = self.cur.value
             if w in CHUNK_SINGULAR:
@@ -707,7 +718,7 @@ class Parser:
         raise ParseError(
             "expected 'character', 'word', 'line' or 'item'", self.cur.line)
 
-    def parse_loop_control(self):
+    def parse_loop_control(self) -> A.Node:
         w = self.advance()
         self.expect_word("repeat")
         if self.loop_depth == 0:
@@ -720,7 +731,7 @@ class Parser:
 
     # misc statements ------------------------------------------------------
 
-    def parse_quit(self):
+    def parse_quit(self) -> A.Quit:
         line = self.advance().line
         status = None
         if self.at_word("with"):
@@ -730,13 +741,13 @@ class Parser:
         self.expect_end_of_statement()
         return A.Quit(status, line)
 
-    def parse_return(self):
+    def parse_return(self) -> A.Return:
         line = self.advance().line
         expr = None if self.end_of_statement() else self.parse_expression()
         self.expect_end_of_statement()
         return A.Return(expr, line)
 
-    def parse_arith(self):
+    def parse_arith(self) -> A.Arith:
         tok = self.advance()
         op = tok.value
         amount = self.parse_expression()
@@ -750,7 +761,7 @@ class Parser:
         self.expect_end_of_statement()
         return A.Arith(op, amount, target, tok.line)
 
-    def parse_use(self):
+    def parse_use(self) -> A.Use:
         """`use "path" for the a, the b [which may run "x", "y" and ...]`."""
         line = self.expect_word("use").line
 
@@ -790,7 +801,7 @@ class Parser:
                 f"{path!r} is imported with the same name twice", line)
         return A.Use(path, names, ceiling, line)
 
-    def parse_ceiling(self):
+    def parse_ceiling(self) -> Ceiling:
         """`run "psql", "pg_dump" and write "/tmp/*"`: what a module may do.
 
         Commas separate the subjects of one verb; `and` separates verbs. So
@@ -831,7 +842,7 @@ class Parser:
                 return ceiling
             self.advance()
 
-    def parse_ceiling_subjects(self):
+    def parse_ceiling_subjects(self) -> list[str]:
         subjects = []
         while True:
             if self.cur.kind != "STR":
@@ -844,7 +855,7 @@ class Parser:
                 return subjects
             self.advance()
 
-    def parse_ensure(self):
+    def parse_ensure(self) -> A.Ensure:
         line = self.expect_word("ensure").line
         self.expect_end_of_statement()
         block = self.parse_block("ensure")
@@ -855,14 +866,14 @@ class Parser:
             raise ParseError("an empty 'ensure' block cleans nothing up", line)
         return A.Ensure(block, line)
 
-    def parse_delete(self):
+    def parse_delete(self) -> A.DeleteFile:
         line = self.advance().line
         self.expect_word("file")
         path = self.parse_expression()
         self.expect_end_of_statement()
         return A.DeleteFile(path, line)
 
-    def parse_replace(self):
+    def parse_replace(self) -> A.Replace:
         line = self.advance().line
         pattern = self.parse_expression()
         self.expect_word("with", hint='replace "old" with "new" in <name>')
@@ -872,7 +883,7 @@ class Parser:
         self.expect_end_of_statement()
         return A.Replace(pattern, replacement, target, line)
 
-    def parse_handler(self):
+    def parse_handler(self) -> A.HandlerDef:
         line = self.expect_word("to").line
         name = self.parse_identifier()
         params = []
@@ -898,7 +909,7 @@ class Parser:
         self.expect_end_of_statement()
         return A.HandlerDef(name, params, block, line)
 
-    def parse_call(self):
+    def parse_call(self) -> A.Call:
         line = self.cur.line
         name = self.parse_identifier()
         args = []
@@ -913,33 +924,33 @@ class Parser:
 
     # ------------------------------------------------------------ expressions
 
-    def parse_expression(self):
+    def parse_expression(self) -> A.Node:
         return self.parse_or()
 
-    def parse_or(self):
+    def parse_or(self) -> A.Node:
         left = self.parse_and()
         while self.at_word("or"):
             line = self.advance().line
             left = A.Logical("or", left, self.parse_and(), line)
         return left
 
-    def parse_and(self):
+    def parse_and(self) -> A.Node:
         left = self.parse_not()
         while self.at_word("and"):
             line = self.advance().line
             left = A.Logical("and", left, self.parse_not(), line)
         return left
 
-    def parse_not(self):
+    def parse_not(self) -> A.Node:
         if self.at_word("not"):
             line = self.advance().line
             return A.UnaryOp("not", self.parse_not(), line)
         return self.parse_comparison()
 
-    COMPARE_SYMBOLS = {"=": "=", "!=": "is not", "<": "<", ">": ">",
-                       "<=": "<=", ">=": ">="}
+    COMPARE_SYMBOLS: ClassVar[dict[str, str]] = {
+        "=": "=", "!=": "is not", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
 
-    def parse_comparison(self):
+    def parse_comparison(self) -> A.Node:
         left = self.parse_concat()
 
         if self.at_word("exists"):
@@ -984,8 +995,8 @@ class Parser:
                     op = "<="
             elif self.at_word("like"):
                 self.advance()
-                node = A.IsLike(left, self.parse_concat(), line)
-                return A.UnaryOp("not", node, line) if negate else node
+                like = A.IsLike(left, self.parse_concat(), line)
+                return A.UnaryOp("not", like, line) if negate else like
             elif self.at_word("in"):
                 self.advance()
                 op = "in"
@@ -1013,14 +1024,14 @@ class Parser:
 
         return left
 
-    def parse_concat(self):
+    def parse_concat(self) -> A.Node:
         left = self.parse_postfix()
         while self.at_op("&", "&&"):
             op = self.advance()
             left = A.BinOp(op.value, left, self.parse_postfix(), op.line)
         return left
 
-    def parse_postfix(self):
+    def parse_postfix(self) -> A.Node:
         """`X split by "|"` and `X joined by ", "`, which chain.
 
         These take a delimiter the chunk grammar cannot express, the chunk
@@ -1040,21 +1051,21 @@ class Parser:
                 continue
             return node
 
-    def parse_additive(self):
+    def parse_additive(self) -> A.Node:
         left = self.parse_multiplicative()
         while self.at_op("+", "-"):
             op = self.advance()
             left = A.BinOp(op.value, left, self.parse_multiplicative(), op.line)
         return left
 
-    def parse_multiplicative(self):
+    def parse_multiplicative(self) -> A.Node:
         left = self.parse_unary()
         while self.at_op("*", "/", "^"):
             op = self.advance()
             left = A.BinOp(op.value, left, self.parse_unary(), op.line)
         return left
 
-    def parse_unary(self):
+    def parse_unary(self) -> A.Node:
         if self.at_op("-"):
             line = self.advance().line
             return A.UnaryOp("-", self.parse_unary(), line)
@@ -1062,7 +1073,7 @@ class Parser:
 
     # primary --------------------------------------------------------------
 
-    def parse_primary(self):
+    def parse_primary(self) -> A.Node:
         t = self.cur
 
         if t.kind == "NUM":
@@ -1129,7 +1140,7 @@ class Parser:
         name = self.parse_identifier()
         return A.Var(name, t.line)
 
-    def try_parse_bare_chunk(self):
+    def try_parse_bare_chunk(self) -> A.Chunk | None:
         t = self.cur
         if t.kind != "WORD":
             return None
@@ -1149,8 +1160,8 @@ class Parser:
                                self.parse_chunk_of(kind), t.line)
             return None
 
-        kind = CHUNK_SINGULAR.get(w) or CHUNK_PLURAL.get(w)
-        if kind is None:
+        noun = CHUNK_SINGULAR.get(w) or CHUNK_PLURAL.get(w)
+        if noun is None:
             return None
         nxt = self.peek(1)
         is_index = (
@@ -1168,26 +1179,26 @@ class Parser:
         if self.at_word("to"):
             self.advance()
             end = self.parse_index()
-        source = self.parse_chunk_of(kind)
-        return A.Chunk(kind, start, end, source, t.line)
+        source = self.parse_chunk_of(noun)
+        return A.Chunk(noun, start, end, source, t.line)
 
-    def parse_chunk_of(self, kind):
+    def parse_chunk_of(self, kind: str) -> A.Node:
         """Read the `of X` tail. Implicit for match groups."""
         if kind == "match" and not self.at_word("of"):
             return A.MatchGroups(self.cur.line)
         self.expect_word("of")
         return self.parse_chunk_source()
 
-    def parse_index(self):
+    def parse_index(self) -> A.Node:
         if self.cur.kind == "WORD" and self.cur.value in ORDINALS:
             return A.Lit(ORDINALS[self.advance().value], self.cur.line)
         return self.parse_additive()
 
-    def parse_chunk_source(self):
+    def parse_chunk_source(self) -> A.Node:
         """The source of a chunk binds tightly: no comparisons, no concat."""
         return self.parse_primary()
 
-    def parse_tight_value(self):
+    def parse_tight_value(self) -> A.Node:
         """Like a chunk source, but a leading minus is allowed.
 
         `the rounded -2.6` has to work, and a chunk source stops at a primary,
@@ -1197,7 +1208,7 @@ class Parser:
         """
         return self.parse_unary()
 
-    def parse_the(self):
+    def parse_the(self) -> A.Node:
         line = self.expect_word("the").line
 
         if self.at_word("result"):
@@ -1313,7 +1324,6 @@ class Parser:
             op = self.advance().value
             if self.at_word("of"):        # `the sorted of X` reads badly but
                 self.advance()            # nobody should have to remember that
-                pass
             source = self.parse_tight_value()
             if op == "sorted" and self.at_word("by"):
                 self.advance()
@@ -1394,7 +1404,6 @@ class Parser:
         # `the double of 5`: a handler used inside an expression. Last,
         # so every built-in form above wins the name.
         if self.cur.kind == "WORD" and self.cur.value not in HARD_WORDS:
-            mark = self.i
             name = self.parse_identifier()
             if self.at_word("of"):
                 self.advance()
@@ -1415,21 +1424,12 @@ class Parser:
                  "the number of words in X / the length of X")
 
 
-def collect_handler_names(node, into):
-    if isinstance(node, list):
-        for item in node:
-            collect_handler_names(item, into)
-        return
-    if isinstance(node, A.HandlerDef):
-        into.add(node.name)
-    if hasattr(node, "__dataclass_fields__"):
-        for value in vars(node).values():
-            if isinstance(value, list) or hasattr(value,
-                                                  "__dataclass_fields__"):
-                collect_handler_names(value, into)
+def collect_handler_names(tree: A.Node | list[A.Node], into: set[str]) -> None:
+    into.update(node.name for node in A.walk(tree)
+                if isinstance(node, A.HandlerDef))
 
 
-def resolve_calls(stmts, extra_names=()):
+def resolve_calls(stmts: list[A.Node], extra_names: Any = ()) -> list[A.Node]:
     """Reject `the <name> of X` when no handler of that name is defined.
 
     Without this the mistake would only surface when the line ran, which would
@@ -1445,11 +1445,7 @@ def resolve_calls(stmts, extra_names=()):
     known = set(extra_names)
     collect_handler_names(stmts, known)
 
-    def walk(node):
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-            return
+    for node in A.walk(stmts):
         if isinstance(node, A.FuncCall) and node.name not in known:
             if not node.args:
                 # `the frobnitz` was never a call; it was a mistyped property.
@@ -1465,17 +1461,10 @@ def resolve_calls(stmts, extra_names=()):
                      f"of a built-in property",
                 code="no-handler-named", subject=node.name,
                 candidates=known)
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value)
-
-    walk(stmts)
     return stmts
 
 
-def resolve_fields(stmts):
+def resolve_fields(stmts: list[A.Node]) -> list[A.Node]:
     """Reject `the "staus" of build` when build was declared without it.
 
     Only names given a shape with `with fields` are checked, and only against
@@ -1489,9 +1478,10 @@ def resolve_fields(stmts):
     reads as empty, the comparison against it quietly goes the wrong way, and
     nothing anywhere says the word `staus` was never a field.
     """
-    def walk(stmts, declared):
+    def walk(stmts: list[A.Node], declared: dict[str, Any]) -> None:
         for node in stmts:
-            check_reads(node, declared)
+            for inner_node in A.walk(node):
+                check_read(inner_node, declared)
             if isinstance(node, A.Put) and isinstance(node.target,
                                                       A.VarTarget):
                 if node.fields:
@@ -1501,13 +1491,11 @@ def resolve_fields(stmts):
                     # describes it. Forgetting this would report a mistake in
                     # code that is perfectly correct.
                     declared.pop(node.target.name, None)
-            for value in vars(node).values():
-                if isinstance(value, list) and value and all(
-                        hasattr(v, "__dataclass_fields__") for v in value):
-                    # A nested block: declarations inside it do not leak out.
-                    walk(value, dict(declared))
+            for inner in A.blocks(node):
+                # A nested block: declarations inside it do not leak out.
+                walk(inner, dict(declared))
 
-    def check_reads(node, declared):
+    def check_read(node: A.Node, declared: dict[str, list[str]]) -> None:
         if isinstance(node, A.FieldRef) and isinstance(node.source, A.Var) \
                 and isinstance(node.key, A.Lit):
             known = declared.get(node.source.name)
@@ -1518,33 +1506,25 @@ def resolve_fields(stmts):
                     hint=f"it was declared with: {', '.join(known)}",
                     code="no-such-field", subject=node.key.value,
                     candidates=known)
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list):
-                    for item in value:
-                        if hasattr(item, "__dataclass_fields__"):
-                            check_reads(item, declared)
-                elif hasattr(value, "__dataclass_fields__"):
-                    check_reads(value, declared)
 
     walk(stmts, {})
     return stmts
 
 
-def suggest_run(command_line):
+def suggest_run(command_line: str) -> str:
     """`run "ls -la"` as it was meant: a program and a list of arguments.
 
     Each part is written back as a literal with the formatter's own quoting.
     Wrapping it in bare quotes turned an escaped backslash into an escape, so
     `a\\\\tb` came back as a tab, in a line `--repair` applies with confidence.
     """
-    from .formatter import quote          # the formatter imports this module
+    from .formatter import quote  # the formatter imports this module
     parts = command_line.split()
-    return "run %s with %s" % (
+    return "run {} with {}".format(
         quote(parts[0]), ", ".join(quote(p) for p in parts[1:]))
 
 
-def parse(src, resolve=True):
+def parse(src: str, resolve: bool = True) -> list[A.Node]:
     """Parse one file. `resolve=False` leaves handler names unchecked.
 
     A file that imports handlers cannot have its calls resolved in isolation,

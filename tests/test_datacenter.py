@@ -16,11 +16,10 @@ import subprocess
 import sys
 
 import pytest
-
-from frostlang import site, signing
-from frostlang.audit import parse_policy, PolicyError
-
 from helpers import REPO
+
+from frostlang import signing, site
+from frostlang.audit import PolicyError, parse_policy
 
 needs_cipher = pytest.mark.skipif(
     not signing.available(),

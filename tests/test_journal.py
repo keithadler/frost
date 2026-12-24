@@ -23,13 +23,12 @@ import sys
 import time
 
 import pytest
+from helpers import REPO, needs_coreutils
 
 from frostlang import journal as J
-from frostlang.journal import Recorder, Player, Divergence
-from frostlang.parser import parse
 from frostlang.interp import Interpreter
-
-from helpers import REPO, needs_coreutils
+from frostlang.journal import Divergence, Player, Recorder
+from frostlang.parser import parse
 
 
 def frost(*args, stdin=None, cwd=None, timeout=60):
@@ -694,12 +693,13 @@ def test_every_value_taking_flag_is_known_to_the_splitter():
     `--trace-to-file out.log s.frost` silently treated out.log as the script.
     """
     import argparse
-    from frostlang import cli
+
+    from frostlang import options
 
     parser = argparse.ArgumentParser()
     for flag in ("--policy", "--record", "--trace-to-file"):
         parser.add_argument(flag, metavar="FILE")
-    derived = cli.value_options(parser)
+    derived = options.value_options(parser)
     assert {"--policy", "--record", "--trace-to-file"} <= derived
 
 

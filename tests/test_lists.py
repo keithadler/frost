@@ -11,12 +11,10 @@ chunk nouns cannot express, and `joined by` goes back the other way.
 """
 
 import pytest
-
-from frostlang.parser import parse, ParseError
-from frostlang.interp import FrostError
-
 from helpers import out, run
 
+from frostlang.interp import FrostError
+from frostlang.parser import ParseError, parse
 
 # ------------------------------------------------------------ making lists
 

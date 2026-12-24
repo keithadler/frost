@@ -1,10 +1,9 @@
 """Reading, writing, appending and deleting files."""
 
 import pytest
+from helpers import out, run
 
 from frostlang.interp import FrostError
-
-from helpers import out, run
 
 
 def test_write_and_read_file(tmp_path):

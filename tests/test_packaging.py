@@ -12,11 +12,10 @@ import re
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import __version__
 from frostlang.parser import HARD_WORDS
-
-from helpers import REPO
 
 EDITORS = os.path.join(REPO, "editors")
 
@@ -30,7 +29,7 @@ def read(*parts):
 
 def test_the_version_is_declared_once_and_agrees_everywhere():
     pyproject = re.search(r'^version = "([^"]+)"', read("pyproject.toml"),
-                          re.M)
+                          re.MULTILINE)
     assert pyproject, "pyproject.toml has no version"
     assert pyproject.group(1) == __version__
 
@@ -65,7 +64,7 @@ def test_the_declared_python_floor_is_one_we_test():
 def _f_strings_needing_312(path):
     """Lines holding an f-string that only Python 3.12 and later accept.
 
-    Two shapes, both legal now and a SyntaxError on 3.10:
+    Two shapes, both legal now and a SyntaxError on 3.11:
 
       * a single-delimiter f-string whose expression runs onto the next line
       * an expression reusing the quote character that delimits the f-string
@@ -95,14 +94,13 @@ def _f_strings_needing_312(path):
         elif tok.type == tokenize.FSTRING_END:
             depth -= 1
             if depth == 0:
-                triple = quote.startswith('"""') or quote.startswith("'''")
+                triple = quote.startswith(('"""', "'''"))
                 if not triple and tok.end[0] != opener.start[0]:
                     bad.append((opener.start[0], "runs onto the next line"))
                 opener, quote = None, None
-        elif depth and quote and tok.type == tokenize.STRING:
-            if tok.string.lstrip("fFrRbB").startswith(quote):
-                bad.append((tok.start[0],
-                            "reuses the quote that delimits it"))
+        elif (depth and quote and tok.type == tokenize.STRING
+              and tok.string.lstrip("fFrRbB").startswith(quote)):
+            bad.append((tok.start[0], "reuses the quote that delimits it"))
     return bad
 
 
@@ -110,16 +108,16 @@ def test_no_module_uses_an_f_string_the_oldest_python_rejects():
     """The floor is a promise, and this is how it gets broken.
 
     An f-string written across two lines is legal from 3.12 and a SyntaxError
-    on 3.10. Written on a newer machine it passes every local check, imports
+    on 3.11. Written on a newer machine it passes every local check, imports
     fine, and fails at *collection* on the oldest CI job, after the push,
     which is the wrong place to learn it.
 
     The first version of this test asked `ast.parse` for `feature_version`
-    (3, 10) and passed happily on the exact line that had just broken CI:
-    that flag governs a short list of grammar features and does not reach
-    f-string tokenising at all. A check decided by something other than the
-    thing under test is worse than none, so the one below verifies this guard
-    against the source that actually failed.
+    (3, 10), the floor at the time, and passed happily on the exact line that
+    had just broken CI: that flag governs a short list of grammar features and
+    does not reach f-string tokenising at all. A check decided by something
+    other than the thing under test is worse than none, so the one below
+    verifies this guard against the source that actually failed.
     """
     roots = [os.path.join(REPO, "frostlang"), os.path.join(REPO, "tools")]
     offences, checked = [], 0
@@ -135,9 +133,10 @@ def test_no_module_uses_an_f_string_the_oldest_python_rejects():
                         + " " + why)
                 checked += 1
 
-    assert checked > 20, "only checked %d files; the walk is wrong" % checked
+    assert checked > 20, (
+        f"only checked {checked} files; the walk is wrong")
     assert not offences, (
-        "these need Python 3.12, and pyproject promises 3.10:\n  "
+        "these need Python 3.12, and pyproject promises 3.11:\n  "
         + "\n  ".join(offences))
 
 
@@ -150,7 +149,7 @@ BROKE_CI = '\n'.join([
 
 
 def test_that_guard_would_have_caught_it():
-    """The guard, pointed at the source that actually broke the 3.10 job.
+    """The guard, pointed at the source that actually broke the oldest job.
 
     Which mechanism does the catching depends on the interpreter running the
     suite, and both are asserted rather than one being skipped. On 3.12 and
@@ -187,7 +186,7 @@ def test_the_dev_extra_covers_what_the_builders_import():
 
 
 def test_the_interpreter_itself_has_no_dependencies():
-    """The headline install claim: Python 3.10+ and nothing else."""
+    """The headline install claim: Python 3.11+ and nothing else."""
     body = read("pyproject.toml").split("[project.optional-dependencies]")[0]
     assert "dependencies = [" not in body
 
@@ -251,7 +250,7 @@ def test_the_editor_grammar_is_valid_json():
 
 def test_every_grammar_pattern_compiles():
     grammar = json.loads(read("editors", "frost.tmLanguage.json"))
-    for name, rule in grammar["repository"].items():
+    for rule in grammar["repository"].values():
         for pattern in rule.get("patterns", [rule]):
             for key in ("match", "begin", "end"):
                 if key in pattern:
@@ -306,7 +305,7 @@ def test_the_vscode_manifest_points_at_the_grammar():
 def test_the_editor_indent_rules_match_the_formatter():
     """Two implementations of the same rule; they must agree on the block
     keywords, or typing in an editor fights `--format`."""
-    from frostlang.formatter import INDENT_AFTER, DEDENT_BEFORE
+    from frostlang.formatter import DEDENT_BEFORE, INDENT_AFTER
     config = json.loads(read("editors", "language-configuration.json"))
     rules = config["indentationRules"]
     assert rules["increaseIndentPattern"].lstrip("^\\s*") \
@@ -333,14 +332,12 @@ def hook_definitions():
 
 
 def test_every_hook_names_flags_the_cli_accepts():
-    """A hook is a command line nobody here runs. A flag renamed in cli.py
+    """A hook is a command line nobody here runs. A flag renamed in options.py
     leaves this file pointing at something that no longer exists, and the
     failure lands in a stranger's commit rather than in this suite."""
-    from frostlang import cli
+    from frostlang import options
 
-    parser = cli.build_parser() if hasattr(cli, "build_parser") else None
-    if parser is None:
-        pytest.skip("the parser is built inside main()")
+    parser = options.build_parser()
     known = set()
     for action in parser._actions:
         known.update(action.option_strings)

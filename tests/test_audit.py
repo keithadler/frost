@@ -1,8 +1,8 @@
 """The capability manifest: what --explain can see without running."""
 
-from frostlang.audit import audit, describe
-
 from helpers import caps_for
+
+from frostlang.audit import describe
 
 
 def test_manifest_lists_programs():

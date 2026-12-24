@@ -46,7 +46,14 @@ approve without looking.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+if TYPE_CHECKING:
+    from .audit import Capabilities
+
 
 SCHEMA = 1
 RUNTIME = "(built at runtime)"
@@ -67,16 +74,20 @@ SETS = (
 )
 
 
+# Heading to the sorted names under it, plus the count of unknowable ones.
+CapabilitySet: TypeAlias = dict[str, Any]
+
+
 class BaselineError(Exception):
-    def __init__(self, msg, hint=None):
+    def __init__(self, msg: str, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.hint = hint
 
 
-def capability_set(caps):
+def capability_set(caps: Capabilities) -> CapabilitySet:
     """The manifest as comparable facts: no lines, no counts, no order."""
-    def paths(pairs):
+    def paths(pairs: list[Any]) -> list[Any]:
         return sorted({p or RUNTIME for p, _ in pairs})
 
     return {
@@ -102,7 +113,7 @@ def capability_set(caps):
     }
 
 
-def _release(where, what):
+def _release(where: str, what: str | None) -> str:
     return {
         "argument": f"as an argument to {what or 'a program'}",
         "input": f"on the standard input of {what or 'a program'}",
@@ -111,7 +122,8 @@ def _release(where, what):
     }[where]
 
 
-def widenings(approved, current):
+def widenings(approved: CapabilitySet,
+              current: CapabilitySet) -> list[str]:
     """Everything `current` can do that `approved` did not allow.
 
     Order is the order of SETS, so a refusal reads the same way every time.
@@ -133,7 +145,8 @@ def widenings(approved, current):
     return out
 
 
-def narrowings(approved, current):
+def narrowings(approved: CapabilitySet,
+               current: CapabilitySet) -> list[str]:
     """Capabilities that went away. Reported by `--approve`, never refused."""
     out = []
     for key, verb in SETS:
@@ -150,12 +163,13 @@ def narrowings(approved, current):
 
 # ------------------------------------------------------------------ the file
 
-def path_for(script):
+def path_for(script: str) -> str:
     return script + ".approved"
 
 
-def write(script, caps, path=None, sign_with=None, approver=None,
-          commit=None):
+def write(script: str, caps: Capabilities, path: str | None = None,
+          sign_with: Any = None, approver: str | None = None,
+          commit: str | None = None) -> dict[str, Any]:
     payload = {"schema": SCHEMA, "script": script,
                "capabilities": capability_set(caps)}
     if commit:
@@ -169,7 +183,7 @@ def write(script, caps, path=None, sign_with=None, approver=None,
     return payload
 
 
-def read(path):
+def read(path: str) -> CapabilitySet:
     try:
         with open(path) as fh:
             payload = json.load(fh)
@@ -192,7 +206,7 @@ def read(path):
     return payload["capabilities"]
 
 
-def read_whole(path):
+def read_whole(path: str) -> dict[str, Any]:
     """The approval as stored, signature and all, for verification."""
     import json as _json
     try:

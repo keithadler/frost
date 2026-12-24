@@ -46,26 +46,31 @@ cannot print at all is a record people would work around.
 """
 # SPDX-License-Identifier: MIT
 
-import json
+from __future__ import annotations
 
-from .sealed import Sealed, is_sealed, reveal
+import json
+from typing import Any, TypeAlias, TypeGuard
+
+from .sealed import Sealed, Span, Value, is_sealed, reveal
+
+Record: TypeAlias = dict[str, Value]
 
 # A JSON `null` and a missing key are both `empty` in frost, which already
 # has one empty and does not need a second one that prints differently.
 NULL = None
 
 
-def is_record(value):
+def is_record(value: Value) -> TypeGuard[Record]:
     return isinstance(value, dict)
 
 
-def new_record():
+def new_record() -> Record:
     return {}
 
 
 # ------------------------------------------------------------------- reading
 
-def field(source, key, line=None):
+def field(source: Value, key: Value, line: int | None = None) -> Value:
     """`the "key" of source`.
 
     The asymmetry here is deliberate and documented in the module docstring:
@@ -90,7 +95,7 @@ def field(source, key, line=None):
              "parse it first: put the json of it into report")
 
 
-def keys_of(value, line=None):
+def keys_of(value: Value, line: int | None = None) -> list[str]:
     from .interp import FrostError
     if value is None or value == "":
         return []
@@ -100,7 +105,7 @@ def keys_of(value, line=None):
                      hint="try: the keys of the json of it")
 
 
-def values_of(value, line=None):
+def values_of(value: Value, line: int | None = None) -> list[Value]:
     from .interp import FrostError
     if value is None or value == "":
         return []
@@ -110,7 +115,8 @@ def values_of(value, line=None):
                      hint="try: the values of the json of it")
 
 
-def with_field(record, key, value, line=None):
+def with_field(record: Value, key: Value, value: Value,
+               line: int | None = None) -> Record:
     """`put X into the "key" of record`, returning the updated record."""
     from .interp import FrostError, to_text
 
@@ -126,12 +132,12 @@ def with_field(record, key, value, line=None):
 # ------------------------------------------------------------------- parsing
 
 class JsonError(Exception):
-    def __init__(self, msg):
+    def __init__(self, msg: str) -> None:
         super().__init__(msg)
         self.msg = msg
 
 
-def from_json(text, origin=None):
+def from_json(text: Value, origin: str | None = None) -> Value:
     """JSON text to a frost value.
 
     `origin`, when set, is the name of the secret the text came from: every
@@ -151,7 +157,7 @@ def from_json(text, origin=None):
     return _adopt(raw, origin)
 
 
-def _adopt(raw, origin):
+def _adopt(raw: Any, origin: str | None) -> Value:
     """A parsed JSON value as a frost value, sealing scalars if asked.
 
     Numbers and booleans are sealed as text when they came from a secret.
@@ -170,7 +176,7 @@ def _adopt(raw, origin):
     return raw
 
 
-def _scalar_text(raw):
+def _scalar_text(raw: str | float) -> str:
     if raw is True:
         return "true"
     if raw is False:
@@ -180,7 +186,7 @@ def _scalar_text(raw):
 
 # ----------------------------------------------------------------- writing
 
-def to_json(value, indent=2):
+def to_json(value: Value, indent: int = 2) -> str | Sealed:
     """A frost value as JSON text, sealed if any part of it was.
 
     Built as spans rather than as a string so a record holding one secret
@@ -188,14 +194,14 @@ def to_json(value, indent=2):
     `reveal` and re-sealing the whole result would be simpler and would make
     the output useless to look at.
     """
-    spans = []
+    spans: list[Span] = []
     _emit(value, indent, 0, spans)
     if any(origin is not None for _, origin in spans):
         return Sealed(segments=spans)
     return "".join(text for text, _ in spans)
 
 
-def _emit(value, indent, depth, spans):
+def _emit(value: Value, indent: int, depth: int, spans: list[Span]) -> None:
     pad = " " * (indent * (depth + 1)) if indent else ""
     closing = " " * (indent * depth) if indent else ""
     newline = "\n" if indent else ""
@@ -252,7 +258,7 @@ def _emit(value, indent, depth, spans):
     spans.append((json.dumps(str(value)), None))
 
 
-def record_text(value):
+def record_text(value: Value) -> str | Sealed:
     """How a record prints when it reaches `put`.
 
     JSON, because a record that printed as `<record>` would send every user

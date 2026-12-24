@@ -26,10 +26,9 @@ import subprocess
 import sys
 
 import pytest
+from helpers import EXAMPLES, REPO, example_names
 
 from frostlang import __version__
-
-from helpers import REPO, EXAMPLES, example_names
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden")
 UPDATING = os.environ.get("FROST_UPDATE_GOLDEN") == "1"

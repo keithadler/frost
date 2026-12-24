@@ -10,18 +10,16 @@ and `test_the_backend_actually_confines` is the canary: if that fails, every
 other result in this file is meaningless.
 """
 
-import json
 import os
 import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import sandbox as S
+from frostlang.audit import PolicyError, boundary_from, parse_policy
 from frostlang.sandbox import Boundary, Sandbox, SandboxError, self_test
-from frostlang.audit import parse_policy, boundary_from, PolicyError
-
-from helpers import REPO
 
 BACKEND = S.detect_backend()
 
@@ -395,14 +393,14 @@ def test_a_backend_that_does_not_confine_is_refused(monkeypatch, project,
                         lambda: module.BACKEND_MACOS)
     monkeypatch.setattr(module, "self_test",
                         lambda backend=None: (False, "deliberately broken"))
-    from frostlang import cli
+    from frostlang import session
 
     class Options:
         policy = str(tmp_path / "rules.policy")
         script = str(tmp_path / "s.frost")
         sandbox = True
 
-    guard, problem = cli.open_sandbox(Options())
+    guard, problem = session.open_sandbox(Options())
     assert guard is None
     assert "did not confine" in problem
     assert "worse than none" in problem
@@ -590,3 +588,20 @@ def test_a_writable_root_stops_at_the_first_glob(tmp_path):
     assert S._writable_root("build/a/b.txt", str(tmp_path)) == \
         str(tmp_path / "build" / "a" / "b.txt")
     assert S._writable_root("*", str(tmp_path)) == str(tmp_path)
+
+
+def test_asking_whether_a_folder_outside_exists_is_a_refusal_with_a_line():
+    """Every other file operation went through `guard`; this one asked the
+    sandbox directly, and its refusal reached the terminal as a traceback."""
+    from frostlang.interp import FrostError, Interpreter
+    from frostlang.parser import parse
+
+    class Refusing:
+        def check_read(self, path, line=None):
+            raise S.SandboxError(f"the sandbox does not allow reading {path!r}")
+
+    interp = Interpreter()
+    interp.sandbox = Refusing()
+    with pytest.raises(FrostError) as refused:
+        interp.run_program(parse('put "x"\nif "/etc" is a folder then put "y"\n'))
+    assert refused.value.line == 2

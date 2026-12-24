@@ -17,10 +17,16 @@ easier job than starting from nothing.
 """
 # SPDX-License-Identifier: MIT
 
-import os
+from __future__ import annotations
 
-from .audit import (NETWORK_PROGRAMS, RUNTIME_HOST, classify_path,
-                    shell_escapes)
+import os
+from typing import TYPE_CHECKING
+
+from .audit import NETWORK_PROGRAMS, RUNTIME_HOST, classify_path, shell_escapes
+
+if TYPE_CHECKING:
+    from .audit import Capabilities
+
 
 HEADER = """-- A starter policy for {name}, written by `frost --policy-from`.
 --
@@ -33,7 +39,7 @@ HEADER = """-- A starter policy for {name}, written by `frost --policy-from`.
 """
 
 
-def policy_for(path, caps):
+def policy_for(path: str, caps: Capabilities) -> str:
     name = os.path.basename(path)
     out = [HEADER.format(name=name)]
 
@@ -148,13 +154,13 @@ def policy_for(path, caps):
     return "\n".join(out).rstrip() + "\n"
 
 
-def _would_refuse(rule, caps):
+def _would_refuse(rule: str, caps: Capabilities) -> bool:
     """Whether a suggested rule would refuse the script as it is now.
 
     Suggesting a rule that immediately fails the build is how a scaffold gets
     deleted rather than edited, so those are emitted commented out and marked.
     """
-    from .audit import parse_policy, check
+    from .audit import check, parse_policy
     try:
         findings = check(caps, parse_policy(rule))
     except Exception:                          # pragma: no cover
@@ -190,7 +196,7 @@ end ensure
 '''
 
 
-def starter_script(name, policy):
+def starter_script(name: str, policy: str) -> str:
     """A first script that does something real and passes its own policy.
 
     Deliberately not `put "hello"`. The first script somebody runs is the one

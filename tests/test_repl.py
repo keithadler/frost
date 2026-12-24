@@ -1,11 +1,11 @@
 """The --try scratchpad."""
 
-import pytest
+import io as _io
 
+import pytest
 from helpers import repl_lines
 
 from frostlang.repl import Repl
-import io as _io
 
 
 def test_repl_evaluates_a_chunk_expression():

@@ -16,10 +16,9 @@ import os
 import sys
 
 import pytest
+from helpers import EXAMPLES, REPO, needs_coreutils
 
-from frostlang import cli, __version__
-
-from helpers import REPO, EXAMPLES, needs_coreutils
+from frostlang import __version__, cli, console, options, session
 
 
 @pytest.fixture
@@ -128,7 +127,7 @@ def test_recursion_is_reported_rather_than_traced(run_cli, script):
     (["-"], ["-"], []),
 ])
 def test_argv_splits_at_the_script(argv, own, rest):
-    assert cli.split_argv(argv) == (own, rest)
+    assert options.split_argv(argv) == (own, rest)
 
 
 # ----------------------------------------------------------------- modes
@@ -296,7 +295,7 @@ def test_try_mode_with_an_unreadable_subject(run_cli):
 
 cryptography = pytest.importorskip("cryptography", reason="optional extra")
 
-from frostlang.keystore import Keystore                      # noqa: E402
+from frostlang.keystore import Keystore
 
 
 @pytest.fixture
@@ -405,7 +404,7 @@ def test_find_secret_names_reports_runtime_names(script):
     from frostlang.parser import parse
     tree = parse('put the secret "literal" into a\n'
                  'put "x" into n\nput the secret n into b')
-    found = cli.find_secret_names(tree)
+    found = session.find_secret_names(tree)
     assert ("literal", 1) in found
     assert any(name is None for name, _ in found)
 
@@ -870,20 +869,20 @@ def test_the_search_stops_at_a_project_boundary(tmp_path):
     (project / ".git").mkdir(parents=True)
     cli.main(["init", str(project)])
     (project / "frost.policy").unlink()
-    assert cli.nearby_policy(str(project / "main.frost")) is None
+    assert session.nearby_policy(str(project / "main.frost")) is None
 
 
 def test_colour_is_off_when_nothing_is_watching(monkeypatch):
     """SARIF, JSON, pipes and CI logs stay byte for byte what they were."""
     monkeypatch.delenv("FORCE_COLOR", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
-    assert cli.paint("x", "danger", stream=io.StringIO()) == "x"
+    assert console.paint("x", "danger", stream=io.StringIO()) == "x"
 
 
 def test_colour_appears_when_asked_for(monkeypatch):
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    painted = cli.paint("x", "danger", stream=io.StringIO())
+    painted = console.paint("x", "danger", stream=io.StringIO())
     assert painted != "x" and painted.endswith("\033[0m")
 
 
@@ -891,13 +890,13 @@ def test_no_color_beats_force_color(monkeypatch):
     """People who set NO_COLOR mean it."""
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setenv("NO_COLOR", "1")
-    assert cli.paint("x", "danger", stream=io.StringIO()) == "x"
+    assert console.paint("x", "danger", stream=io.StringIO()) == "x"
 
 
 def test_an_unknown_colour_name_changes_nothing(monkeypatch):
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    assert cli.paint("x", "chartreuse", stream=io.StringIO()) == "x"
+    assert console.paint("x", "chartreuse", stream=io.StringIO()) == "x"
 
 
 def test_a_folder_is_reviewed_script_by_script(tmp_path, capsys):

@@ -17,10 +17,12 @@ file is that a model can trust it.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 from .parser import HARD_WORDS
 
 
-def keywords():
+def keywords() -> list[str]:
     """The closed set, from the parser itself."""
     return sorted(HARD_WORDS)
 
@@ -140,7 +142,7 @@ script contains more than anybody intended.
 """
 
 
-def model_context():
+def model_context() -> str:
     """The whole document, with the keyword set filled in from the parser."""
     words = keywords()
     columns = 6

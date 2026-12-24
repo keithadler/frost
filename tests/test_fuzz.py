@@ -21,14 +21,13 @@ import re
 import sys
 
 import pytest
+from gen import programs
 
-from frostlang.lexer import tokenize, LexError
-from frostlang.parser import parse, ParseError
-from frostlang.interp import Interpreter, FrostError
-from frostlang.audit import audit, find_dangers, summarise, verdict, describe
+from frostlang.audit import audit, describe, find_dangers, summarise, verdict
 from frostlang.formatter import format_source
-
-from gen import Gen, programs
+from frostlang.interp import FrostError, Interpreter
+from frostlang.lexer import LexError, tokenize
+from frostlang.parser import ParseError, parse
 
 # Everything the front end is allowed to raise. Anything else is a bug.
 EXPECTED = (LexError, ParseError)

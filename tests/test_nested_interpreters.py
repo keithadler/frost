@@ -17,12 +17,17 @@ writes are caught, and that the innocent lookalikes are not.
 """
 
 import pytest
-
-from frostlang.audit import (audit, nested_interpreter, parse_policy, check,
-                             find_dangers, verdict)
-from frostlang.parser import parse
-
 from helpers import caps_for
+
+from frostlang.audit import (
+    audit,
+    check,
+    find_dangers,
+    nested_interpreter,
+    parse_policy,
+    verdict,
+)
+from frostlang.parser import parse
 
 
 def findings_for(source):
