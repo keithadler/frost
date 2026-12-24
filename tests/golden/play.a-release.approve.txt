@@ -1,4 +1,7 @@
 {
+  "arguments": [
+    "a working folder built at runtime to make"
+  ],
   "deletes": [
     "(built at runtime)"
   ],

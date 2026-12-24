@@ -3,6 +3,9 @@ This script runs make, reads 2 files (runtime), writes 5 files (runtime), delete
 Runs these programs:
   make  at line 53, 56
 
+Hands these to programs:
+  a working folder built at runtime to make  at line 53, 56
+
 Reads these files:
   (path built at runtime)  at line 18
   (path built at runtime)  at line 26

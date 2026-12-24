@@ -3,6 +3,9 @@ This script runs curl, reaches the internet using curl (telemetry.example), wait
 Runs these programs:
   curl  at line 14, 40
 
+Hands these to programs:
+  an argument built at runtime to curl  at line 14
+
 Reads these secrets:
   ~/.aws/credentials  at line 39  (from the file)
 

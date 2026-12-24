@@ -422,6 +422,9 @@ def compare_with_approval(s: Session) -> int | None:
     gained, lost = print_changes(approved, B.capability_set(s.caps))
     if not gained and not lost:
         print("unchanged: it can do exactly what it was approved to do.")
+    if B.predates_arguments(approved):
+        print(f"note: {B.PREDATES} Approve it again with --approve to have "
+              f"them compared.")
     # Reviewing is reading, so this reports rather than refuses, except when
     # something widened, which is the answer CI needs to act on.
     return 3 if gained else 0
@@ -757,6 +760,8 @@ def require_approval(s: Session) -> int | None:
         f"it was not run.\n"
         f"  See them in context with --explain, then re-approve "
         f"with --approve.\n")
+    if B.predates_arguments(approved):
+        sys.stderr.write(f"\n{B.PREDATES}\n")
     return s.refuse("approval", widenings=gained)
 
 

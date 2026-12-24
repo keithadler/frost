@@ -796,9 +796,8 @@ frost --approve deploy.frost
 ```
 
 That writes `deploy.frost.approved`, a record of every capability the script
-has today: the programs it runs, **the hosts it reaches**, the files it reads,
-writes and deletes, the
-environment it touches, the secrets it reads and where they are released, and
+has today: the programs it runs, **what it hands them**, **the hosts it
+reaches**, the files it reads, writes and deletes, the environment it touches, the secrets it reads and where they are released, and
 how many names it builds at runtime. No line numbers, so moving a comment does
 not move the baseline.
 
@@ -858,11 +857,51 @@ scp-style `user@host:path`. A bare `example.com` is indistinguishable from a
 filename and is not guessed at, and a network command whose destination is not
 a literal is recorded as unknowable rather than omitted.
 
+#### What an approval says about arguments
+
+An approved `tar` that is now pointed at `~/.ssh` runs the same program and
+reaches nowhere new, so what a program is handed is recorded as well:
+
+```text
+REFUSED: it can now hand /Users/me/.ssh to tar
+```
+
+`--explain` lists the same things under *Hands these to programs*. Recorded,
+for each program:
+
+- **a path outside the script's folder**: one that starts with `/` or `~`, or
+  climbs out with `..`
+- **a path that usually holds credentials**, wherever it is: `.env`,
+  `deploy/id_rsa`
+- **the folder it works in**, when `in folder` names one of those
+- **every word**, when the words are themselves a program: `sh -c`,
+  `perl -e`, `find -exec`
+- **that something is built at runtime**, once for each program, when an
+  argument could turn out to be any path at all
+
+A path is recognised as `@path`, `--file=path`, `field=@path` and
+`file://path` too, and is followed through variables and handlers in the same
+file. A path given to an imported handler is recorded against that handler.
+
+Everything else can change without asking again: a commit message, a version,
+a flag, a URL on the same host, a file inside the project. That is a choice,
+and it has a cost. **An approval does not notice** a new flag (`git push` that
+becomes `git push --force`), a relative path inside the project, which reads
+like any other word, or a different value for an argument that was already
+built at runtime. Where one of those matters, say so in a policy, which can
+name it: `forbid running "git" with "--force"`.
+
+**Approvals recorded by frost 0.11 or earlier** say nothing about arguments. A
+script that hands its programs nothing on the list above carries on as before.
+One that hands over a path, or code, is refused until somebody reads it and
+approves it again, and the refusal says why. An argument built at runtime is
+not held against an old approval; `--against` notes that it was not compared.
+
 **What it is not.** A capability bound is not an intent check. A script
 allowed to run `git` can still push to the wrong remote, and a baseline that
-already includes `curl` and a readable config file will not object to one
-being sent to the other. This bounds what a script can reach, never whether
-reaching it was wise.
+already includes `curl` and a readable config file will not object to the
+contents of one being sent by the other. This bounds what a script can reach,
+never whether reaching it was wise.
 
 ### Streaming input
 
@@ -2250,6 +2289,11 @@ Runs these programs:
   find  at line 4   (no timeout)
   rm  at line 8   (no timeout)
 
+Hands these to programs:
+  /var/cache/build to find  at line 4
+  /var/cache/build to rm    at line 8
+  /var/cache to chmod       at line 13
+
 Writes these files:
   /etc/cleanup.state  at line 11
 
@@ -2266,8 +2310,8 @@ all. They fire on every script:
 
 | Severity | Examples |
 |---|---|
-| danger | `rm -rf`, delete with a wildcard, `sudo`, `chmod 777`, `dd`, writing or deleting under `/etc` `/usr` `/System`, reading `~/.ssh` `.env` `*.pem`, a shell escape via `sh -c`, a network fetch piped into an interpreter, and **secrets read followed by a network call** (the exfiltration pattern) |
-| caution | recursive delete, a network command with no timeout, a `try to run` whose result is never examined, a program name built at runtime |
+| danger | `rm -rf`, delete with a wildcard, `sudo`, `chmod 777`, `dd`, writing or deleting under `/etc` `/usr` `/System`, reading `~/.ssh` `.env` `*.pem`, handing one of those to a program that reaches the network, a shell escape via `sh -c`, a network fetch piped into an interpreter, and **secrets read followed by a network call** (the exfiltration pattern) |
+| caution | recursive delete, a network command with no timeout, a `try to run` whose result is never examined, a program name built at runtime, handing credentials to any other program |
 | note | any command that reaches the network, with the host named where it is a literal |
 
 The verdict is `clean`, `caution`, `dangerous`, or `blocked`, and `--explain`

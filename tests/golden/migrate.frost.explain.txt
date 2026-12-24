@@ -5,6 +5,9 @@ This script runs psql, reads 1 file (runtime), writes 1 file (runtime), deletes 
 Runs these programs:
   psql  at line 45  (given input)
 
+Hands these to programs:
+  an argument built at runtime to psql  at line 45
+
 Reads these files:
   (path built at runtime)  at line 18
 

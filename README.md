@@ -783,6 +783,9 @@ Runs these programs:
   rm  at line 8   (no timeout)
   curl  at line 12  (1 allowed to fail, no timeout)
 
+Hands these to programs:
+  /var/cache/build to rm  at line 8
+
 Writes these files:
   /etc/cleanup.state  at line 11
 ```
@@ -1156,7 +1159,7 @@ frostlang/
     repl.py           the --try scratchpad
     cli.py            driver and error reporting
 examples/             runnable scripts
-tests/                2340 tests, python3 -m pytest tests/ -q
+tests/                2387 tests, python3 -m pytest tests/ -q
     gen.py            generates valid frost, for the property tests
     golden/           recorded --explain output for every example
 LANGUAGE.md           full reference and grammar
@@ -1175,7 +1178,7 @@ editors/              syntax highlighting
 
 ## Status
 
-Version 0.11.0. The language runs, the examples are real, and 2340 tests cover
+Version 0.11.0. The language runs, the examples are real, and 2387 tests cover
 lexing, parsing, chunk semantics, pattern matching, timeouts, process
 execution, pipe failure, static analysis, policy enforcement, and the
 injection property.

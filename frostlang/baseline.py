@@ -63,6 +63,7 @@ RUNTIME = "(built at runtime)"
 SETS = (
     ("programs", "run"),
     ("reaches", "reach"),
+    ("arguments", "hand"),
     ("reads", "read"),
     ("writes", "write to"),
     ("deletes", "delete"),
@@ -96,6 +97,9 @@ def capability_set(caps: Capabilities) -> CapabilitySet:
         # a `curl` points at is invisible, and a persuaded model does not need
         # a new program, only a new destination.
         "reaches": sorted({h for h, _ in caps.reaches}),
+        # And what it is given. An approved `tar` that is now pointed at
+        # `~/.ssh` runs the same program and reaches nowhere new.
+        "arguments": sorted({what for what, _ in caps.arguments}),
         "reads": paths(caps.reads),
         "writes": paths(caps.writes),
         "deletes": paths(caps.deletes),
@@ -122,16 +126,39 @@ def _release(where: str, what: str | None) -> str:
     }[where]
 
 
+def predates_arguments(approved: CapabilitySet) -> bool:
+    """Whether this was recorded before approvals covered arguments."""
+    return "arguments" not in approved
+
+
+# Said wherever an approval of that age is compared. Without it, a script
+# nobody has touched is refused for something it always did, and the refusal
+# reads as an accusation.
+PREDATES = ("This approval was recorded by frost 0.11 or earlier, which did "
+            "not note what programs are handed. Anything listed as handed may "
+            "have been there when it was approved.")
+
+
 def widenings(approved: CapabilitySet,
               current: CapabilitySet) -> list[str]:
     """Everything `current` can do that `approved` did not allow.
 
     Order is the order of SETS, so a refusal reads the same way every time.
+
+    An approval from before arguments were recorded cannot vouch for any, so
+    the ones that can be named are gained and somebody reads them once. The
+    ones built at runtime are let by there: they name nothing to read, most
+    scripts have one, and refusing nearly every approval in existence over a
+    line that says "something" is how the check gets switched off.
     """
+    from .audit import RUNTIME_ARGUMENT, RUNTIME_FOLDER
     out = []
     for key, verb in SETS:
         gained = [v for v in current.get(key, [])
                   if v not in set(approved.get(key, []))]
+        if key == "arguments" and predates_arguments(approved):
+            gained = [v for v in gained if not v.startswith(
+                (RUNTIME_ARGUMENT, RUNTIME_FOLDER))]
         for value in gained:
             out.append(f"it can now {verb} {value}")
 

@@ -6,6 +6,9 @@ Runs these programs:
   date  at line 13  (no timeout)
   tar   at line 20, 27  (no timeout)
 
+Hands these to programs:
+  an argument built at runtime to tar  at line 20, 27
+
 Reads these files:
   (path built at runtime)  at line 22
 

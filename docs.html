@@ -900,6 +900,9 @@ are visible in the tree. <code>--explain</code> prints them:</p>
   rm  at line 8   (no timeout)
   curl  at line 12  (1 allowed to fail, no timeout)
 
+Hands these to programs:
+  /var/cache/build to rm  at line 8
+
 Writes these files:
   /etc/cleanup.state  at line 11
 </code></pre>
@@ -1178,7 +1181,7 @@ frostlang/
     repl.py           the --try scratchpad
     cli.py            driver and error reporting
 examples/             runnable scripts
-tests/                2340 tests, python3 -m pytest tests/ -q
+tests/                2387 tests, python3 -m pytest tests/ -q
     gen.py            generates valid frost, for the property tests
     golden/           recorded --explain output for every example
 LANGUAGE.md           full reference and grammar
@@ -1195,7 +1198,7 @@ action.yml            the GitHub Action
 editors/              syntax highlighting
 </code></pre>
 <h2 id="guide-status">Status</h2>
-<p>Version 0.11.0. The language runs, the examples are real, and 2340 tests cover
+<p>Version 0.11.0. The language runs, the examples are real, and 2387 tests cover
 lexing, parsing, chunk semantics, pattern matching, timeouts, process
 execution, pipe failure, static analysis, policy enforcement, and the
 injection property.</p>
@@ -1868,9 +1871,8 @@ powerful</em>?</p>
 <pre><code class="language-bash">frost --approve deploy.frost
 </code></pre>
 <p>That writes <code>deploy.frost.approved</code>, a record of every capability the script
-has today: the programs it runs, <strong>the hosts it reaches</strong>, the files it reads,
-writes and deletes, the
-environment it touches, the secrets it reads and where they are released, and
+has today: the programs it runs, <strong>what it hands them</strong>, <strong>the hosts it
+reaches</strong>, the files it reads, writes and deletes, the environment it touches, the secrets it reads and where they are released, and
 how many names it builds at runtime. No line numbers, so moving a comment does
 not move the baseline.</p>
 <p>Once that file exists, <strong>it binds by default</strong>. No flag is needed:</p>
@@ -1917,11 +1919,44 @@ destination. The host is taken from literal arguments only: a scheme, or an
 scp-style <code>user@host:path</code>. A bare <code>example.com</code> is indistinguishable from a
 filename and is not guessed at, and a network command whose destination is not
 a literal is recorded as unknowable rather than omitted.</p>
+<h4>What an approval says about arguments</h4>
+<p>An approved <code>tar</code> that is now pointed at <code>~/.ssh</code> runs the same program and
+reaches nowhere new, so what a program is handed is recorded as well:</p>
+<pre><code class="language-text">REFUSED: it can now hand /Users/me/.ssh to tar
+</code></pre>
+<p><code>--explain</code> lists the same things under <em>Hands these to programs</em>. Recorded,
+for each program:</p>
+<ul>
+<li><strong>a path outside the script's folder</strong>: one that starts with <code>/</code> or <code>~</code>, or
+  climbs out with <code>..</code></li>
+<li><strong>a path that usually holds credentials</strong>, wherever it is: <code>.env</code>,
+  <code>deploy/id_rsa</code></li>
+<li><strong>the folder it works in</strong>, when <code>in folder</code> names one of those</li>
+<li><strong>every word</strong>, when the words are themselves a program: <code>sh -c</code>,
+  <code>perl -e</code>, <code>find -exec</code></li>
+<li><strong>that something is built at runtime</strong>, once for each program, when an
+  argument could turn out to be any path at all</li>
+</ul>
+<p>A path is recognised as <code>@path</code>, <code>--file=path</code>, <code>field=@path</code> and
+<code>file://path</code> too, and is followed through variables and handlers in the same
+file. A path given to an imported handler is recorded against that handler.</p>
+<p>Everything else can change without asking again: a commit message, a version,
+a flag, a URL on the same host, a file inside the project. That is a choice,
+and it has a cost. <strong>An approval does not notice</strong> a new flag (<code>git push</code> that
+becomes <code>git push --force</code>), a relative path inside the project, which reads
+like any other word, or a different value for an argument that was already
+built at runtime. Where one of those matters, say so in a policy, which can
+name it: <code>forbid running "git" with "--force"</code>.</p>
+<p><strong>Approvals recorded by frost 0.11 or earlier</strong> say nothing about arguments. A
+script that hands its programs nothing on the list above carries on as before.
+One that hands over a path, or code, is refused until somebody reads it and
+approves it again, and the refusal says why. An argument built at runtime is
+not held against an old approval; <code>--against</code> notes that it was not compared.</p>
 <p><strong>What it is not.</strong> A capability bound is not an intent check. A script
 allowed to run <code>git</code> can still push to the wrong remote, and a baseline that
-already includes <code>curl</code> and a readable config file will not object to one
-being sent to the other. This bounds what a script can reach, never whether
-reaching it was wise.</p>
+already includes <code>curl</code> and a readable config file will not object to the
+contents of one being sent by the other. This bounds what a script can reach,
+never whether reaching it was wise.</p>
 <h3 id="ref-streaming-input">Streaming input</h3>
 <p><code>repeat for each line in the standard input</code> consumes lines as they arrive
 rather than reading the whole stream first, so a filter works against a
@@ -3113,6 +3148,11 @@ Runs these programs:
   find  at line 4   (no timeout)
   rm  at line 8   (no timeout)
 
+Hands these to programs:
+  /var/cache/build to find  at line 4
+  /var/cache/build to rm    at line 8
+  /var/cache to chmod       at line 13
+
 Writes these files:
   /etc/cleanup.state  at line 11
 
@@ -3134,11 +3174,11 @@ all. They fire on every script:</p>
 <tbody>
 <tr>
 <td>danger</td>
-<td><code>rm -rf</code>, delete with a wildcard, <code>sudo</code>, <code>chmod 777</code>, <code>dd</code>, writing or deleting under <code>/etc</code> <code>/usr</code> <code>/System</code>, reading <code>~/.ssh</code> <code>.env</code> <code>*.pem</code>, a shell escape via <code>sh -c</code>, a network fetch piped into an interpreter, and <strong>secrets read followed by a network call</strong> (the exfiltration pattern)</td>
+<td><code>rm -rf</code>, delete with a wildcard, <code>sudo</code>, <code>chmod 777</code>, <code>dd</code>, writing or deleting under <code>/etc</code> <code>/usr</code> <code>/System</code>, reading <code>~/.ssh</code> <code>.env</code> <code>*.pem</code>, handing one of those to a program that reaches the network, a shell escape via <code>sh -c</code>, a network fetch piped into an interpreter, and <strong>secrets read followed by a network call</strong> (the exfiltration pattern)</td>
 </tr>
 <tr>
 <td>caution</td>
-<td>recursive delete, a network command with no timeout, a <code>try to run</code> whose result is never examined, a program name built at runtime</td>
+<td>recursive delete, a network command with no timeout, a <code>try to run</code> whose result is never examined, a program name built at runtime, handing credentials to any other program</td>
 </tr>
 <tr>
 <td>note</td>
