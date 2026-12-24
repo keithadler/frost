@@ -7,7 +7,22 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/), and
 frost follows [semantic versioning](https://semver.org/): before 1.0, a minor
 bump may change the language.
 
-## Unreleased
+## 0.11.0 - 2026-12-24
+
+**Upgrade if you rely on a policy.** In 0.10.0 a policy could be walked around
+by spelling a program or a path differently, and an input to the GitHub Action
+could run code. Both are fixed here, and both are described below.
+
+A minor bump rather than a patch, because some things that worked will stop:
+
+- Python 3.10 is no longer supported.
+- A script that slipped past a policy in 0.10.0 can be refused now. That is the
+  fix working, and it is worth reading what it refuses.
+- The Action's `scripts` input no longer brace-expands `{a,b}.frost`.
+- Abbreviated flags are refused, so `--chec` has to be `--check`.
+- A string can no longer run over a line end behind a backslash, and `else if C
+  then put x` on one line needs its `end if`.
+- `"inf"`, `"nan"` and `"1_000"` are text, not numbers.
 
 ### Added
 
@@ -92,9 +107,11 @@ said afterwards, such as that a recording was saved, was itself a crash.
 most <built-in method count of PolicyFinding object>`. It says the number, and
 for a shortfall it says to lower the minimum.
 
+**The Documentation link on PyPI was a 404.** It named a `main` branch, and this
+repository has only `master`.
+
 **The scratchpad counted half characters.** `the length of "😀"` was 2 in the
 browser and 1 everywhere else.
-
 
 A review went looking for the places frost's own promises held for the
 inputs somebody thought of and not for the next one along. Each fix below is
