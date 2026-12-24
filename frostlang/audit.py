@@ -13,75 +13,85 @@ is worse than no manifest.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import fnmatch
 import posixpath
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import List, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias, overload
 
 from . import ast as A
 from .parser import TIME_UNITS
 
+if TYPE_CHECKING:
+    from .sandbox import Boundary
+
+
 
 @dataclass
 class Command:
-    program: Optional[str]        # None when built at runtime
-    args: List[Optional[str]]
+    program: str | None        # None when built at runtime
+    args: list[str | None]
     line: int
     checked: bool
     timeout: bool
     in_pipe: bool = False
     result_examined: bool = False
     stdin: bool = False           # text is fed to it with `reading`
-    folder: Optional[str] = None  # `in folder`; None means the script's own
+    folder: str | None = None  # `in folder`; None means the script's own
     # The deadline in seconds when it is a literal, so a policy can bound it.
     # None means either no timeout at all, or one computed at runtime.
-    timeout_seconds: Optional[float] = None
+    timeout_seconds: float | None = None
 
 
 @dataclass
 class Capabilities:
-    commands: List[Command] = field(default_factory=list)
-    reads: List[tuple] = field(default_factory=list)     # (path, line)
-    writes: List[tuple] = field(default_factory=list)
-    deletes: List[tuple] = field(default_factory=list)
-    env_reads: List[tuple] = field(default_factory=list)
-    env_writes: List[tuple] = field(default_factory=list)   # (name, line)
-    folder_changes: List[tuple] = field(default_factory=list)  # (path, line)
+    commands: list[Command] = field(default_factory=list)
+    # (path, line), here and for writes, deletes and folder changes. A path
+    # of None was built at runtime.
+    reads: list[tuple[str | None, int]] = field(default_factory=list)
+    writes: list[tuple[str | None, int]] = field(default_factory=list)
+    deletes: list[tuple[str | None, int]] = field(default_factory=list)
+    # (name, line)
+    env_reads: list[tuple[str | None, int]] = field(default_factory=list)
+    env_writes: list[tuple[str | None, int]] = field(default_factory=list)
+    folder_changes: list[tuple[str | None, int]] = field(default_factory=list)
     # (name, source, line): source is keystore | environment | file
-    secret_reads: List[tuple] = field(default_factory=list)
+    secret_reads: list[tuple[str | None, str, int]] = field(default_factory=list)
     # (where, program-or-None, line): where the plaintext leaves the process
-    secret_releases: List[tuple] = field(default_factory=list)
-    cleanups: List[int] = field(default_factory=list)       # ensure block lines
-    exit_codes: List[tuple] = field(default_factory=list)
-    handlers: List[str] = field(default_factory=list)
+    secret_releases: list[tuple[str, str | None, int]] = field(default_factory=list)
+    cleanups: list[int] = field(default_factory=list)       # ensure block lines
+    exit_codes: list[tuple[str | None, int]] = field(default_factory=list)
+    handlers: list[str] = field(default_factory=list)
     # (seconds|None, line, repeats): repeats when the wait is inside a loop
     # (host, line): where the script reaches. RUNTIME_HOST when a network
     # command's destination is not a literal, because a destination nobody can
     # read ahead of time is still a destination.
-    reaches: List[tuple] = field(default_factory=list)
+    reaches: list[tuple[str, int]] = field(default_factory=list)
     # (line, kind, escapable) for every loop that can run forever. A loop is
     # not a capability, which is exactly why it went unreported: it touches
     # nothing, so a script that never terminates read as "does nothing
     # observable" and a clean verdict.
-    loops: List[tuple] = field(default_factory=list)
+    loops: list[tuple[int, str, bool]] = field(default_factory=list)
     # (line, kind, name) for code that cannot run. Per file, because
     # unreachability is.
-    dead: List[tuple] = field(default_factory=list)
+    dead: list[tuple[int, str, str]] = field(default_factory=list)
     # Raw sets rather than findings, because "defined here, called there" is
     # normal across an import and only answerable once the whole program is
     # in view. Merging findings would have reported every handler a module
     # exports as unused, which is what it did.
-    handlers_defined: List[tuple] = field(default_factory=list)
-    handlers_called: List[str] = field(default_factory=list)
-    names_written: List[tuple] = field(default_factory=list)
-    names_read: List[str] = field(default_factory=list)
-    waits: List[tuple] = field(default_factory=list)
+    handlers_defined: list[tuple[str, int]] = field(default_factory=list)
+    handlers_called: list[str] = field(default_factory=list)
+    names_written: list[tuple[str, int]] = field(default_factory=list)
+    names_read: list[str] = field(default_factory=list)
+    waits: list[tuple[float | None, int, bool]] = field(default_factory=list)
     dynamic: int = 0              # count of runtime-built names
     # (line, [literal fragments]) for every path expression, so a sensitive
     # tail hidden behind a variable prefix is still visible.
-    read_fragments: List[tuple] = field(default_factory=list)
-    write_fragments: List[tuple] = field(default_factory=list)
+    read_fragments: list[tuple[int, list[str]]] = field(default_factory=list)
+    write_fragments: list[tuple[int, list[str]]] = field(default_factory=list)
 
 
 RUNTIME_HOST = "(destination built at runtime)"
@@ -111,18 +121,27 @@ _URL_PREFIX = re.compile(
     r"[a-z][a-z0-9+.\-]*://(?:[^/@\s]*@)?([^/:?#\s]+)[/:?#]", re.IGNORECASE)
 
 
-def program_name(program):
+@overload
+def program_name(program: str) -> str: ...
+@overload
+def program_name(program: None) -> None: ...
+@overload
+def program_name(program: str | None) -> str | None: ...
+def program_name(program: str | None) -> str | None:
     """The program a path names: `/usr/bin/sudo` is sudo.
 
     Everything that asks "is this sudo" or "is this curl" asks it of this.
     Comparing the text as written let `run "/usr/bin/sudo"` past every danger
     finding and every `forbid running "sudo"`, while the runtime, which checks
     hosts on the basename, already knew better.
+
+    None stays None. A name built at runtime is not the empty name, and the
+    caution for it depends on telling them apart.
     """
     return program.rsplit("/", 1)[-1] if program else program
 
 
-def names_program(program, pattern):
+def names_program(program: str | None, pattern: str) -> bool:
     """Whether a rule about `pattern` covers `program`, as written or by name.
 
     For rules that forbid: matching more is the safe direction. An allow-list
@@ -163,7 +182,7 @@ VALUE_OPTIONS = {
 }
 
 
-def _takes_value(arg, options):
+def _takes_value(arg: str, options: set[str]) -> bool:
     if arg in options:
         return True
     # -sSo out.json: bundled short flags, the last of which takes a value.
@@ -171,7 +190,9 @@ def _takes_value(arg, options):
             and "=" not in arg and f"-{arg[-1]}" in options)
 
 
-def unread_destination(program, args, arg_nodes=(), sets=None):
+def unread_destination(program: str | None, args: Sequence[str | None],
+                       arg_nodes: Sequence[A.Node] = (),
+                       sets: dict[str, list[str]] | None = None) -> bool:
     """Whether curl or wget is given a destination whose host cannot be read.
 
     A literal URL names its host. Anything else in a destination's position,
@@ -180,7 +201,7 @@ def unread_destination(program, args, arg_nodes=(), sets=None):
     guessed at: a manifest that invents hosts is not one to trust. It is
     reported as unreadable, which a `require reaching only` refuses.
     """
-    options = VALUE_OPTIONS.get(program_name(program))
+    options = VALUE_OPTIONS.get(program_name(program) or "")
     if options is None:
         return False
     skip = False
@@ -207,7 +228,8 @@ def unread_destination(program, args, arg_nodes=(), sets=None):
     return False
 
 
-def hosts_in(command, arg_nodes=(), sets=None):
+def hosts_in(command: Command, arg_nodes: Sequence[A.Node] = (),
+             sets: dict[str, list[str]] | None = None) -> list[str]:
     """Every host a command's arguments name, literal or not.
 
     Three ways a destination is knowable, in decreasing order of obviousness:
@@ -226,7 +248,7 @@ def hosts_in(command, arg_nodes=(), sets=None):
     """
     found = []
 
-    def note(text):
+    def note(text: str | None) -> None:
         if not text:
             return
         match = _URL.match(text) or _SCP.match(text)
@@ -250,7 +272,7 @@ def hosts_in(command, arg_nodes=(), sets=None):
     return found
 
 
-def literal(node, known=None):
+def literal(node: A.Node, known: dict[str, str] | None = None) -> str | None:
     """The literal text of a node, or None if it is computed at runtime.
 
     `known` maps names proved to hold a single literal, so a program or path
@@ -268,7 +290,7 @@ def literal(node, known=None):
     return None
 
 
-def literal_number(node):
+def literal_number(node: A.Node) -> float | None:
     """The numeric value of an expression made only of literals, else None.
 
     A timeout reaches the tree already scaled, `within 2 minutes` parses as
@@ -304,7 +326,40 @@ def literal_number(node):
     return None
 
 
-def constants(stmts):
+LOOPS = (A.RepeatTimes, A.RepeatWith, A.RepeatForEach, A.RepeatWhile,
+         A.RepeatForever)
+
+
+def _follow_assignments(stmts: list[A.Node], note: Callable[[str, A.Node], None],
+                        poison: Callable[[str], None]) -> None:
+    """Report every definition of a name: `note` a plain one, `poison` others.
+
+    An append changes the value, and an assignment inside a loop may run many
+    times with different results, so neither can be read off the page.
+    """
+    def visit(node: A.Node, in_loop: bool) -> None:
+        if isinstance(node, A.Put) and isinstance(
+                node.target, (A.VarTarget, A.GlobalTarget)):
+            if node.mode != "into" or in_loop:
+                poison(node.target.name)
+            else:
+                note(node.target.name, node.expr)
+        elif isinstance(node, (A.Arith, A.Replace)):
+            poison(node.target.name)
+        elif isinstance(node, (A.RepeatWith, A.RepeatForEach)):
+            poison(node.var)
+        elif isinstance(node, A.HandlerDef):
+            for parameter in node.params:
+                poison(parameter)
+        in_loop = in_loop or isinstance(node, LOOPS)
+        for child in A.children(node):
+            visit(child, in_loop)
+
+    for stmt in stmts:
+        visit(stmt, False)
+
+
+def constants(stmts: list[A.Node]) -> dict[str, str]:
     """Names whose value is the same literal everywhere, or nothing.
 
     `put "ls" into tool` then `run tool` is knowable, and reporting it as
@@ -319,57 +374,23 @@ def constants(stmts):
     command, makes the name unknown. Unknown is the safe answer, and the
     manifest already knows how to say it.
     """
-    values = {}          # name -> literal text
-    poisoned = set()     # names that cannot be trusted
+    values: dict[str, str] = {}          # name -> literal text
+    poisoned: set[str] = set()     # names that cannot be trusted
 
-    def poison(name):
+    def poison(name: str) -> None:
         poisoned.add(name)
         values.pop(name, None)
 
-    def note(name, expr):
+    def note(name: str, expr: A.Node) -> None:
         if name in poisoned:
             return
         text = literal(expr)
-        if text is None or name in values and values[name] != text:
+        if text is None or (name in values and values[name] != text):
             poison(name)
             return
         values[name] = text
 
-    def walk(node, in_loop=False):
-        if isinstance(node, list):
-            for item in node:
-                walk(item, in_loop)
-            return
-        if isinstance(node, A.Put) and isinstance(
-                node.target, (A.VarTarget, A.GlobalTarget)):
-            if node.mode != "into" or in_loop:
-                # An append changes the value; an assignment inside a loop
-                # may run many times with different results.
-                poison(node.target.name)
-            else:
-                note(node.target.name, node.expr)
-        elif isinstance(node, A.Arith):
-            poison(node.target.name)
-        elif isinstance(node, A.Replace):
-            poison(node.target.name)
-        elif isinstance(node, A.RepeatWith):
-            poison(node.var)
-        elif isinstance(node, A.RepeatForEach):
-            poison(node.var)
-        elif isinstance(node, A.HandlerDef):
-            for parameter in node.params:
-                poison(parameter)
-
-        nested = isinstance(node, (A.RepeatTimes, A.RepeatWith,
-                                   A.RepeatForEach, A.RepeatWhile,
-                                   A.RepeatForever))
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value, in_loop or nested)
-
-    walk(stmts)
+    _follow_assignments(stmts, note, poison)
     return {name: text for name, text in values.items()
             if name not in poisoned}
 
@@ -377,7 +398,7 @@ def constants(stmts):
 SECRET_NODES = (A.SecretRef, A.SecretEnvRef, A.SecretFileRef)
 
 
-def constant_sets(stmts):
+def constant_sets(stmts: list[A.Node]) -> dict[str, list[str]]:
     """Names whose every definition is a literal, as the set of those literals.
 
     `constants()` gives up when a name is assigned two different literals,
@@ -386,14 +407,14 @@ def constant_sets(stmts):
     is two known hosts, and reporting that as unknowable throws away the whole
     manifest entry for the sake of a distinction nobody reading it cares about.
     """
-    values = {}
-    poisoned = set()
+    values: dict[str, list[str]] = {}
+    poisoned: set[str] = set()
 
-    def poison(name):
+    def poison(name: str) -> None:
         poisoned.add(name)
         values.pop(name, None)
 
-    def note(name, expr):
+    def note(name: str, expr: A.Node) -> None:
         if name in poisoned:
             return
         text = literal(expr)
@@ -404,42 +425,22 @@ def constant_sets(stmts):
         if text not in values[name]:
             values[name].append(text)
 
-    def walk(node, in_loop=False):
-        if isinstance(node, list):
-            for item in node:
-                walk(item, in_loop)
-            return
-        if isinstance(node, A.Put) and isinstance(
-                node.target, (A.VarTarget, A.GlobalTarget)):
-            if node.mode != "into" or in_loop:
-                poison(node.target.name)
-            else:
-                note(node.target.name, node.expr)
-        elif isinstance(node, (A.Arith, A.Replace)):
-            poison(node.target.name)
-        elif isinstance(node, A.RepeatWith):
-            poison(node.var)
-        elif isinstance(node, A.RepeatForEach):
-            poison(node.var)
-        elif isinstance(node, A.HandlerDef):
-            for parameter in node.params:
-                poison(parameter)
-        nested = isinstance(node, (A.RepeatTimes, A.RepeatWhile, A.RepeatWith,
-                                   A.RepeatForEach, A.RepeatForever))
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value, in_loop or nested)
-
-    walk(stmts)
+    _follow_assignments(stmts, note, poison)
     return {name: sorted(v) for name, v in values.items() if v}
 
 
 TERMINATORS = ("Quit", "Return", "ExitRepeat", "NextRepeat")
 
 
-def dead_code(stmts):
+class DeadCode(NamedTuple):
+    dead: list[tuple[int, str, str]]              # (line, kind, what)
+    handlers_defined: list[tuple[str, int]]
+    names_called: list[str]
+    names_written: list[tuple[str, int]]
+    names_read: list[str]
+
+
+def dead_code(stmts: list[A.Node]) -> DeadCode:
     """Everything in a tree that cannot run, or is never used.
 
     Three separate questions, all decidable from the text:
@@ -462,14 +463,14 @@ def dead_code(stmts):
     and dropped: each is individually harmless and collectively the clearest
     sign that the thing on the page is not what anyone intended.
     """
-    found = []
-    defined, called = {}, set()
-    written, read = {}, set()
+    found: list[tuple[int, str, str]] = []
+    defined: dict[str, int] = {}
+    called: set[str] = set()
+    written: dict[str, int] = {}
+    read: set[str] = set()
 
-    def note_reads(node):
-        if isinstance(node, A.Var):
-            read.add(node.name)
-        elif isinstance(node, A.GlobalRef):
+    for node in A.walk(stmts):
+        if isinstance(node, (A.Var, A.GlobalRef)):
             read.add(node.name)
         elif isinstance(node, (A.Arith, A.Replace)):
             # `add 1 to n` and `replace ... in n` read the current value
@@ -482,20 +483,10 @@ def dead_code(stmts):
             read.add(node.target.name)        # appending reads what is there
         elif isinstance(node, A.FieldTarget):
             read.add(getattr(node.source, "name", ""))
-        elif isinstance(node, A.FuncCall):
+        elif isinstance(node, (A.FuncCall, A.Call)):
             called.add(node.name)
-        elif isinstance(node, A.Call):
-            called.add(node.name)
-        if isinstance(node, list):
-            for item in node:
-                note_reads(item)
-        elif hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    note_reads(value)
 
-    def walk(block):
+    def walk(block: list[A.Node]) -> None:
         stopped = None
         for node in block:
             name = type(node).__name__
@@ -510,19 +501,19 @@ def dead_code(stmts):
             if isinstance(node, A.Put) and isinstance(
                     node.target, (A.VarTarget, A.GlobalTarget)):
                 written.setdefault(node.target.name, node.line)
-            for value in vars(node).values():
-                if isinstance(value, list) and value and all(
-                        hasattr(v, "__dataclass_fields__") for v in value):
-                    walk(value)
+            for inner in A.blocks(node):
+                walk(inner)
 
     walk(stmts)
-    note_reads(stmts)
-    return (sorted(found), sorted(defined.items(), key=lambda kv: kv[1]),
-            sorted(called), sorted(written.items(), key=lambda kv: kv[1]),
-            sorted(read))
+    return DeadCode(
+        dead=sorted(found),
+        handlers_defined=sorted(defined.items(), key=lambda kv: kv[1]),
+        names_called=sorted(called),
+        names_written=sorted(written.items(), key=lambda kv: kv[1]),
+        names_read=sorted(read))
 
 
-def _can_escape(block):
+def _can_escape(block: list[A.Node]) -> bool:
     """Whether anything in a loop body could end it.
 
     Presence, not reachability: an `exit repeat` behind a condition that never
@@ -533,49 +524,21 @@ def _can_escape(block):
     A handler called from the body might `quit`, and this cannot see that. It
     is a warning rather than a refusal for that reason.
     """
-    found = [False]
-
-    def walk(node):
-        if found[0]:
-            return
-        if isinstance(node, (A.ExitRepeat, A.Quit, A.Return)):
-            found[0] = True
-            return
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-        elif hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value)
-
-    walk(block)
-    return found[0]
+    return any(isinstance(node, (A.ExitRepeat, A.Quit, A.Return))
+               for node in A.walk(block))
 
 
-def secret_sources(node):
+def secret_sources(node: A.Node) -> list[A.Node]:
     """Every secret-producing node anywhere in an expression."""
-    found = []
-
-    def walk(n):
-        if isinstance(n, list):
-            for item in n:
-                walk(item)
-            return
-        if isinstance(n, SECRET_NODES):
-            found.append(n)
-        if hasattr(n, "__dataclass_fields__"):
-            for value in vars(n).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value)
-
-    walk(node)
-    return found
+    return [n for n in A.walk(node) if isinstance(n, SECRET_NODES)]
 
 
-def tainted_names(stmts):
+def names_in(node: A.Node) -> set[str]:
+    """Every variable an expression reads."""
+    return {n.name for n in A.walk(node) if isinstance(n, (A.Var, A.GlobalRef))}
+
+
+def tainted_names(stmts: list[A.Node]) -> set[str]:
     """Variables that hold a secret, following assignment.
 
     `put the secret "x" into password` then `run "psql" with password` has to
@@ -587,45 +550,10 @@ def tainted_names(stmts):
     This is a static approximation and says so: it follows names, not values,
     and does not attempt to be a proof.
     """
-    tainted = set()
-
-    def names_in(node):
-        found = set()
-
-        def walk(n):
-            if isinstance(n, list):
-                for item in n:
-                    walk(item)
-                return
-            if isinstance(n, A.Var):
-                found.add(n.name)
-            elif isinstance(n, A.GlobalRef):
-                found.add(n.name)
-            if hasattr(n, "__dataclass_fields__"):
-                for value in vars(n).values():
-                    if isinstance(value, list) or hasattr(
-                            value, "__dataclass_fields__"):
-                        walk(value)
-
-        walk(node)
-        return found
-
-    def assignments(node, out):
-        if isinstance(node, list):
-            for item in node:
-                assignments(item, out)
-            return
-        if isinstance(node, A.Put) and isinstance(
-                node.target, (A.VarTarget, A.GlobalTarget)):
-            out.append((node.target.name, node.expr))
-        if hasattr(node, "__dataclass_fields__"):
-            for value in vars(node).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    assignments(value, out)
-
-    pairs = []
-    assignments(stmts, pairs)
+    tainted: set[str] = set()
+    pairs = [(n.target.name, n.expr) for n in A.walk(stmts)
+             if isinstance(n, A.Put)
+             and isinstance(n.target, (A.VarTarget, A.GlobalTarget))]
 
     for _ in range(len(pairs) + 1):          # to a fixed point
         grew = False
@@ -640,34 +568,12 @@ def tainted_names(stmts):
     return tainted
 
 
-def carries_secret(node, tainted):
+def carries_secret(node: A.Node, tainted: set[str]) -> bool:
     """Does this expression carry a secret, directly or through a name?"""
-    if secret_sources(node):
-        return True
-
-    hit = [False]
-
-    def walk(n):
-        if hit[0]:
-            return
-        if isinstance(n, list):
-            for item in n:
-                walk(item)
-            return
-        if isinstance(n, (A.Var, A.GlobalRef)) and n.name in tainted:
-            hit[0] = True
-            return
-        if hasattr(n, "__dataclass_fields__"):
-            for value in vars(n).values():
-                if isinstance(value, list) or hasattr(
-                        value, "__dataclass_fields__"):
-                    walk(value)
-
-    walk(node)
-    return hit[0]
+    return bool(secret_sources(node) or names_in(node) & tainted)
 
 
-def literal_fragments(node):
+def literal_fragments(node: A.Node) -> list[str]:
     """Every literal string anywhere in an expression.
 
     `home & "/.ssh/id_rsa"` has no whole-string literal, but the fragment
@@ -675,27 +581,17 @@ def literal_fragments(node):
     fragments, so a path assembled at runtime cannot hide a known-sensitive
     tail behind a variable prefix.
     """
-    found = []
-
-    def walk(n):
-        if isinstance(n, A.Lit) and isinstance(n.value, str):
-            found.append(n.value)
-        elif hasattr(n, "__dataclass_fields__"):
-            for v in vars(n).values():
-                if isinstance(v, list):
-                    for item in v:
-                        walk(item)
-                elif hasattr(v, "__dataclass_fields__"):
-                    walk(v)
-
-    walk(node)
-    return found
+    return [n.value for n in A.walk(node)
+            if isinstance(n, A.Lit) and isinstance(n.value, str)]
 
 
 class Auditor:
-    def __init__(self, handlers=None, tainted=None, known=None, sets=None):
+    def __init__(self, handlers: dict[str, A.HandlerDef] | None = None,
+                 tainted: set[str] | None = None,
+                 known: dict[str, str] | None = None,
+                 sets: dict[str, list[str]] | None = None) -> None:
         self.caps = Capabilities()
-        self.seen = set()     # Run nodes already recorded, so pipe stages are
+        self.seen: set[int] = set()  # Run nodes already recorded, so pipe stages are
                               # not counted twice by the generic walk
         self.loop_depth = 0
         self.handlers = handlers or {}
@@ -706,44 +602,41 @@ class Auditor:
         # not an unknown one.
         self.sets = sets or {}
 
-    def literal(self, node):
+    def literal(self, node: A.Node) -> str | None:
         """The literal text of a node, resolving names that are constants."""
         return literal(node, self.known)
 
-    def scan(self, stmts):
+    def scan(self, stmts: list[A.Node]) -> Capabilities:
         self.visit_block(stmts)
         (self.caps.dead, self.caps.handlers_defined,
          self.caps.handlers_called, self.caps.names_written,
          self.caps.names_read) = dead_code(stmts)
         return self.caps
 
-    def mentions_result(self, node, _visiting=None):
+    def mentions_result(self, node: Any,
+                        _visiting: set[str] | None = None) -> bool:
         """Does this subtree read `the result`?
 
         Follows a handler call into the handler, because factoring the check
         into a helper: `check outcome with "build"`: is good practice, and
         flagging it as an ignored failure would punish exactly that.
         """
-        if node is None:
-            return False
         if isinstance(node, A.ResultRef):
             return True
         if isinstance(node, list):
             return any(self.mentions_result(n, _visiting) for n in node)
-        if not hasattr(node, "__dataclass_fields__"):
-            return False
-
         if isinstance(node, (A.Call, A.FuncCall)):
             visiting = _visiting or set()
             handler = self.handlers.get(node.name)
-            if handler is not None and node.name not in visiting:
-                if self.mentions_result(handler.block, visiting | {node.name}):
-                    return True
+            if (handler is not None and node.name not in visiting
+                    and self.mentions_result(handler.block,
+                                             visiting | {node.name})):
+                return True
 
-        return any(self.mentions_result(v, _visiting)
-                   for v in vars(node).values())
+        return any(self.mentions_result(child, _visiting)
+                   for child in A.children(node))
 
-    def visit_block(self, stmts):
+    def visit_block(self, stmts: list[A.Node]) -> None:
         """Visit a statement list, noting whether a `try to` result is read.
 
         A `try to run` followed by a check of `the result` is correct code, not
@@ -763,7 +656,7 @@ class Auditor:
 
     # -- traversal
 
-    def visit(self, node):
+    def visit(self, node: A.Node) -> None:
         if node is None:
             return
         if isinstance(node, list):
@@ -780,7 +673,7 @@ class Auditor:
             return
         self._visit_node(node, name)
 
-    def _visit_node(self, node, name):
+    def _visit_node(self, node: A.Node, name: str) -> None:
         handler = getattr(self, "on_" + name, None)
         if handler:
             handler(node)
@@ -791,12 +684,12 @@ class Auditor:
             if isinstance(value, (A.Lit, A.Var)) or value is None:
                 continue
             if isinstance(value, list):
-                self.visit_block([v for v in value
-                                  if hasattr(v, "__dataclass_fields__")])
-            elif hasattr(value, "__dataclass_fields__"):
+                self.visit_block([v for v in value if isinstance(v, A.Node)])
+            elif isinstance(value, A.Node):
                 self.visit(value)
 
-    def record_reach(self, command, arg_nodes=()):
+    def record_reach(self, command: Command,
+                     arg_nodes: Sequence[A.Node] = ()) -> None:
         """Where a command goes, when that is knowable.
 
         Recording only the program name makes `curl https://api.github.com`
@@ -816,23 +709,23 @@ class Auditor:
                     command.program, command.args, arg_nodes, self.sets)):
             self.caps.reaches.append((RUNTIME_HOST, command.line))
 
-    def on_RepeatForever(self, node):
+    def on_RepeatForever(self, node: A.RepeatForever) -> None:
         self.caps.loops.append(
             (node.line, "forever", _can_escape(node.block)))
 
-    def on_RepeatWhile(self, node):
+    def on_RepeatWhile(self, node: A.RepeatWhile) -> None:
         # Only a condition that is literally true. `repeat while n is less
         # than 10` may well terminate, and guessing at that is how a check
         # earns a reputation for crying wolf.
         # `repeat until false` is the same loop written the other way round.
         forever = (isinstance(node.cond, A.Lit)
-                   and node.cond.value is (False if node.until else True))
+                   and node.cond.value is (not node.until))
         if forever:
             self.caps.loops.append(
                 (node.line, "until false" if node.until else "while true",
                  _can_escape(node.block)))
 
-    def on_Wait(self, node):
+    def on_Wait(self, node: A.Wait) -> None:
         """A sleeping script is a script somebody is waiting on.
 
         Not a capability. It touches nothing, but a reviewer approving a job
@@ -849,7 +742,9 @@ class Auditor:
 
     # -- collectors
 
-    def record_run(self, node, in_pipe=False, stdin=None, folder=None):
+    def record_run(self, node: A.Run, in_pipe: bool = False,
+                   stdin: A.Node | None = None,
+                   folder: A.Node | None = None) -> None:
         if id(node) in self.seen:
             return
         self.seen.add(id(node))
@@ -872,10 +767,10 @@ class Auditor:
         ))
         self.record_reach(self.caps.commands[-1], node.args)
 
-    def on_Run(self, node):
+    def on_Run(self, node: A.Run) -> None:
         self.record_run(node)
 
-    def on_Pipe(self, node):
+    def on_Pipe(self, node: A.Pipe) -> None:
         # A pipe's own clauses belong to its stages: the input reaches the
         # first, the folder applies to all of them. Passed down rather than
         # written onto the stages, because this pass must not touch the tree.
@@ -884,7 +779,7 @@ class Auditor:
                             stdin=node.stdin if idx == 0 else None,
                             folder=node.folder)
 
-    def on_FileRef(self, node):
+    def on_FileRef(self, node: A.FileRef) -> None:
         path = self.literal(node.path)
         self.caps.reads.append((path, node.line))
         self.caps.read_fragments.append((node.line,
@@ -892,7 +787,7 @@ class Auditor:
         if path is None:
             self.caps.dynamic += 1
 
-    def on_FileExists(self, node):
+    def on_FileExists(self, node: A.FileExists) -> None:
         # A `file "x" exists` test wraps a FileRef, which the generic walk will
         # visit on its own. Only record the bare-expression form here.
         if isinstance(node.path, A.FileRef):
@@ -900,7 +795,7 @@ class Auditor:
         path = self.literal(node.path)
         self.caps.reads.append((path, node.line))
 
-    def on_Put(self, node):
+    def on_Put(self, node: A.Put) -> None:
         if isinstance(node.target, A.FileTarget):
             path = self.literal(node.target.path)
             self.caps.writes.append((path, node.line))
@@ -919,21 +814,21 @@ class Auditor:
             if path is None:
                 self.caps.dynamic += 1
 
-    def on_Ensure(self, node):
+    def on_Ensure(self, node: A.Ensure) -> None:
         self.caps.cleanups.append(node.line)
 
-    def on_SecretRef(self, node):
+    def on_SecretRef(self, node: A.SecretRef) -> None:
         self.caps.secret_reads.append((self.literal(node.name), "keystore",
                                        node.line))
 
-    def on_SecretEnvRef(self, node):
+    def on_SecretEnvRef(self, node: A.SecretEnvRef) -> None:
         self.caps.secret_reads.append((self.literal(node.name), "environment",
                                        node.line))
 
-    def on_SecretFileRef(self, node):
+    def on_SecretFileRef(self, node: A.SecretFileRef) -> None:
         self.caps.secret_reads.append((self.literal(node.path), "file", node.line))
 
-    def note_releases(self, node):
+    def note_releases(self, node: A.Node) -> None:
         """Where a secret's plaintext leaves the process.
 
         These are the points a reviewer needs, because once the plaintext is
@@ -958,38 +853,32 @@ class Auditor:
                 self.caps.secret_releases.append(
                     ("environment", self.literal(node.target.name), node.line))
 
-    def on_DeleteFile(self, node):
+    def on_DeleteFile(self, node: A.DeleteFile) -> None:
         path = self.literal(node.path)
         self.caps.deletes.append((path, node.line))
         if path is None:
             self.caps.dynamic += 1
 
-    def on_EnvRef(self, node):
+    def on_EnvRef(self, node: A.EnvRef) -> None:
         self.caps.env_reads.append((self.literal(node.name), node.line))
 
-    def on_Quit(self, node):
+    def on_Quit(self, node: A.Quit) -> None:
         code = self.literal(node.status) if node.status else "0"
         self.caps.exit_codes.append((code, node.line))
 
-    def on_HandlerDef(self, node):
+    def on_HandlerDef(self, node: A.HandlerDef) -> None:
         self.caps.handlers.append(node.name)
 
 
-def collect_handlers(node, into):
-    if isinstance(node, list):
-        for item in node:
-            collect_handlers(item, into)
-        return
-    if isinstance(node, A.HandlerDef):
-        into[node.name] = node
-    if hasattr(node, "__dataclass_fields__"):
-        for value in vars(node).values():
-            if isinstance(value, list) or hasattr(value,
-                                                  "__dataclass_fields__"):
-                collect_handlers(value, into)
+def collect_handlers(tree: A.Node | list[A.Node],
+                     into: dict[str, A.HandlerDef]) -> None:
+    for node in A.walk(tree):
+        if isinstance(node, A.HandlerDef):
+            into[node.name] = node
 
 
-def audit(stmts, handlers=None, tainted=None):
+def audit(stmts: list[A.Node], handlers: dict[str, A.HandlerDef] | None = None,
+          tainted: set[str] | None = None) -> Capabilities:
     """Capabilities of one file.
 
     `handlers` and `tainted` are supplied when this file is part of a larger
@@ -1008,7 +897,7 @@ def audit(stmts, handlers=None, tainted=None):
 
 # --------------------------------------------------------------- manifest
 
-def describe(caps):
+def describe(caps: Capabilities) -> str:
     """A plain reading of what a script can do.
 
     Columns are aligned within a section. This is a manifest someone approves
@@ -1017,7 +906,7 @@ def describe(caps):
     """
     out = []
 
-    def section(title, rows):
+    def section(title: str, rows: list[tuple[str, str]]) -> None:
         """`rows` is a list of (subject, trailer) pairs."""
         if not rows:
             return
@@ -1027,10 +916,10 @@ def describe(caps):
                    for subject, trailer in rows)
         out.append("")
 
-    def where(path, line):
+    def where(path: str | None, line: int) -> tuple[str, str]:
         return (path or "(path built at runtime)", f"at line {line}")
 
-    programs = {}
+    programs: dict[str, Any] = {}
     for c in caps.commands:
         key = c.program or "(built at runtime)"
         programs.setdefault(key, []).append(c)
@@ -1088,10 +977,9 @@ def describe(caps):
               f"at line {ln}" + ("  (each time round a loop)" if rep else ""))
              for sec, ln, rep in caps.waits])
     section("Cleans up on exit:",
-            [(f"ensure block", f"at line {ln}") for ln in caps.cleanups])
+            [("ensure block", f"at line {ln}") for ln in caps.cleanups])
     section("Can exit with:",
-            [(f"status {c}", "") for c in sorted({c for c, _ in
-                                                  caps.exit_codes})])
+            [(f"status {c}", "") for c in exit_statuses(caps)])
 
     if caps.dynamic:
         out.append(f"Note: {caps.dynamic} name(s) are built at runtime and "
@@ -1111,11 +999,11 @@ def describe(caps):
 # Every countable noun. The first phrase of each row is the one suggested
 # back to a policy author who mistypes, so it has to be a phrase that parses,
 # not the internal key.
-COUNT_NOUNS = {}
-COUNT_VOCABULARY = []
+COUNT_NOUNS: dict[str, str] = {}
+COUNT_VOCABULARY: list[str] = []
 
 
-def _noun(key, *phrases):
+def _noun(key: str, *phrases: str) -> None:
     COUNT_VOCABULARY.append(phrases[0])
     for phrase in phrases:
         COUNT_NOUNS[phrase] = key
@@ -1241,12 +1129,13 @@ class Rule:
     kind: str
     severity: str
     subject: str
-    detail: Optional[str] = None
+    # A subject, a list of them, or a limit: which one depends on `kind`.
+    detail: Any = None
     source_line: int = 0
     # Counting and bounding rules: the inclusive range that is allowed.
-    low: Optional[float] = None
-    high: Optional[float] = None
-    noun: Optional[str] = None       # as the policy author wrote it
+    low: float | None = None
+    high: float | None = None
+    noun: str | None = None       # as the policy author wrote it
     # The trailing comment on the rule's own line. A policy that refuses a
     # script should be able to say why and what to do instead, and the
     # comment authors already write is exactly that text.
@@ -1260,10 +1149,10 @@ class PolicyFinding(NamedTuple):
     hint: str = ""
     # The rule that fired. Carried so a refusal can say what would have to
     # change without anybody re-deriving which rule produced it.
-    rule: object = None
+    rule: Rule | None = None
 
 
-def _resolve_noun(phrase, policy_line):
+def _resolve_noun(phrase: str, policy_line: int) -> tuple[str, str | None]:
     """Map a countable phrase to (key, subject). Raises on an unknown noun."""
     phrase = " ".join(phrase.split()).lower()
     runs = RUNS_OF.match(phrase)
@@ -1289,7 +1178,7 @@ BYTE_UNITS = {
 }
 
 
-def _bytes(amount, unit, policy_line):
+def _bytes(amount: str, unit: str, policy_line: int) -> int:
     """A size in a policy, as a whole number of bytes."""
     key = unit.lower()
     if key not in BYTE_UNITS:
@@ -1310,7 +1199,7 @@ def _bytes(amount, unit, policy_line):
     return int(size * BYTE_UNITS[key])
 
 
-def _seconds(amount, unit, policy_line):
+def _seconds(amount: str, unit: str, policy_line: int) -> float:
     if unit not in TIME_UNITS:
         raise PolicyError(
             f"policy line {policy_line}: {unit!r} is not a time unit. Try "
@@ -1318,7 +1207,7 @@ def _seconds(amount, unit, policy_line):
     return float(amount) * TIME_UNITS[unit]
 
 
-def boundary_from(rules):
+def boundary_from(rules: list[Rule]) -> Boundary:
     """The sandbox boundary a policy declares, if it declares one."""
     from .sandbox import Boundary
     boundary = Boundary()
@@ -1335,7 +1224,7 @@ def boundary_from(rules):
     return boundary
 
 
-def parse_policy(text):
+def parse_policy(text: str) -> list[Rule]:
     rules = []
     for n, raw in enumerate(text.splitlines(), start=1):
         code, _, comment = _split_comment(raw)
@@ -1371,9 +1260,7 @@ def parse_policy(text):
                         f'quotes.\n  try: require an approval signed by '
                         f'"kAbC..."')
                 rules.append(Rule(kind, "forbid", "approval", keys, n))
-            elif kind == "reach":
-                rules.append(Rule(kind, g[0], g[1], None, n))
-            elif kind == "getenv":
+            elif kind == "reach" or kind == "getenv":
                 rules.append(Rule(kind, g[0], g[1], None, n))
             elif kind == "getenv_only":
                 names = re.findall(r'"([^"]+)"', g[0])
@@ -1436,7 +1323,7 @@ def parse_policy(text):
                 severity = "warn" if g[0] == "warn" else "forbid"
                 phrase = g[-1]
                 key, subject = _resolve_noun(phrase, n)
-                low = high = None
+                low, high = None, None
                 if kind == "count_max":
                     high = float(g[1])
                 elif kind == "count_min":
@@ -1460,7 +1347,7 @@ def parse_policy(text):
     return rules
 
 
-def _split_comment(raw):
+def _split_comment(raw: str) -> tuple[str, str, str]:
     """Split a policy line into code, marker and trailing comment.
 
     A marker inside quotes is not a comment. This used to partition on the
@@ -1488,12 +1375,12 @@ def _split_comment(raw):
     return raw, "", ""
 
 
-def _plain(n):
+def _plain(n: float) -> str:
     """Whole numbers without a trailing .0, which is how people write limits."""
     return str(int(n)) if float(n).is_integer() else str(n)
 
 
-def format_duration(seconds):
+def format_duration(seconds: float) -> str:
     """A duration in the largest unit that keeps it a whole number."""
     for scale, unit in ((3600, "hour"), (60, "minute"), (1, "second"),
                         (0.001, "millisecond")):
@@ -1503,7 +1390,8 @@ def format_duration(seconds):
     return f"{_plain(seconds)} seconds"
 
 
-def count_lines(caps, key, subject=None):
+def count_lines(caps: Capabilities, key: str,
+                subject: str | None = None) -> list[int]:
     """Every source line contributing to a countable noun.
 
     Returned as lines rather than a bare number so a violation can point at
@@ -1517,7 +1405,7 @@ def count_lines(caps, key, subject=None):
                 if program_name(c.program) in NETWORK_PROGRAMS]
     if key == "runs":
         return [c.line for c in caps.commands
-                if names_program(c.program, subject)]
+                if names_program(c.program, subject or "")]
     if key == "unchecked":
         return [c.line for c in caps.commands
                 if not c.checked and not c.result_examined]
@@ -1547,7 +1435,11 @@ def count_lines(caps, key, subject=None):
     return [item[-1] for item in pairs]
 
 
-def _check_rules(caps, rules, defer_unknown_hosts=False):
+def _check_rules(
+        caps: Capabilities,
+        rules: list[Rule],
+        defer_unknown_hosts: bool = False,
+) -> list[tuple[str, str, int]]:
     """Return a list of (severity, message, script_line)."""
     findings = []
 
@@ -1591,7 +1483,7 @@ def _check_rules(caps, rules, defer_unknown_hosts=False):
                         (rule.severity, f'setting "{name}"', line))
 
         elif rule.kind == "readsecret":
-            for name, source, line in caps.secret_reads:
+            for name, _source, line in caps.secret_reads:
                 if name is None:
                     findings.append(
                         (rule.severity,
@@ -1625,14 +1517,14 @@ def _check_rules(caps, rules, defer_unknown_hosts=False):
                 if name is None or fnmatch.fnmatchcase(name, rule.subject):
                     # Built outside the f-string: an implicitly concatenated
                     # literal inside one is a 3.12 feature, and frost supports
-                    # 3.10.
+                    # 3.11.
                     shown = name or "(name built at runtime)"
                     findings.append(
                         (rule.severity,
                          f"reading the environment {shown}", line))
 
         elif rule.kind == "getenv_only":
-            allowed = rule.detail or []
+            allowed: list[str] = rule.detail or []
             for name, line in caps.env_reads:
                 if name is None:
                     findings.append(
@@ -1755,13 +1647,13 @@ def _check_rules(caps, rules, defer_unknown_hosts=False):
     return findings
 
 
-def volume_limits(rules):
+def volume_limits(rules: list[Rule]) -> dict[str, int]:
     """The byte ceilings a policy imposes, as {which: bytes}.
 
     The tightest wins where a rule appears twice, so composing site policies
     can narrow a limit and never widen one.
     """
-    limits = {}
+    limits: dict[str, int] = {}
     for rule in rules:
         if rule.kind in ("vol_output", "vol_command", "vol_written"):
             which = rule.kind[4:]
@@ -1769,7 +1661,12 @@ def volume_limits(rules):
     return limits
 
 
-def host_rules(rules):
+# (forbidden, allowed), as `host_rules` returns them.
+HostRules: TypeAlias = tuple[list[tuple[str, str, str | None]],
+                             list[str] | None]
+
+
+def host_rules(rules: list[Rule]) -> HostRules:
     """The host rules a runtime check needs, as (forbidden, allowed).
 
     `forbidden` is a list of (pattern, severity, hint); `allowed` is the
@@ -1777,7 +1674,8 @@ def host_rules(rules):
     `require reaching only` lists intersect for the same reason they do
     statically: each is checked independently and both must pass.
     """
-    forbidden, allowed = [], None
+    forbidden: list[tuple[str, str, str | None]] = []
+    allowed: list[str] | None = None
     for rule in rules:
         if rule.kind == "reach":
             forbidden.append((rule.subject, rule.severity, rule.hint))
@@ -1790,21 +1688,18 @@ def host_rules(rules):
     return forbidden, allowed
 
 
-def check(caps, rules, defer_unknown_hosts=False):
+def check(caps: Capabilities, rules: list[Rule],
+          defer_unknown_hosts: bool = False) -> list[PolicyFinding]:
     """Every rule violation, each carrying the rule's own explanation.
 
     Wraps the plain checker so the hint is attached once, at the boundary,
     rather than at each of the fourteen places a violation is constructed,
     which would be fourteen chances to forget.
     """
-    out = []
-    for rule in rules:
-        start = len(out)
-        out.extend(_check_rules(caps, [rule],
-                                defer_unknown_hosts))
-        for i in range(start, len(out)):
-            severity, what, line = out[i][:3]
-            out[i] = PolicyFinding(severity, what, line, rule.hint, rule)
+    out = [PolicyFinding(severity, what, line, rule.hint, rule)
+           for rule in rules
+           for severity, what, line in _check_rules(caps, [rule],
+                                                    defer_unknown_hosts)]
     out.sort(key=lambda f: f.line)
     return out
 
@@ -1836,7 +1731,7 @@ FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
 SSH_FLAGS_WITH_VALUES = set("bcDEeFIiJLlmOopQRSWw")
 
 
-def shell_escapes(caps):
+def shell_escapes(caps: Capabilities) -> list[tuple[int, str, str]]:
     """Every place this script reaches an interpreter, as (line, title, why).
 
     One function so the finding a reviewer reads and the number a policy acts
@@ -1857,14 +1752,15 @@ def shell_escapes(caps):
             continue
         nested = nested_interpreter(prog, args)
         if nested:
-            ran, how, why = nested
+            _ran, how, why = nested
             shell = "-c" in how or how.endswith("remote command")
             kind = "Shell escape" if shell else "Hidden command"
             found.append((c.line, f"{kind} via {how}", why))
     return found
 
 
-def nested_interpreter(program, args):
+def nested_interpreter(program: str | None,
+                       args: list[str]) -> tuple[str, str, str] | None:
     """The interpreter this command reaches, if it reaches one indirectly.
 
     Returns (what, how, why) or None. Three shapes, ordinary to write, and
@@ -1964,7 +1860,7 @@ class Finding:
     source: str = "built-in"
 
 
-def resolved_path(path):
+def resolved_path(path: str) -> str:
     """An absolute path as the kernel will read it, for matching and sorting.
 
     `/tmp/../etc/hosts` is /etc/hosts and `//etc/hosts` is too. Matched as
@@ -1978,12 +1874,12 @@ def resolved_path(path):
     return "/" + posixpath.normpath(path).lstrip("/")
 
 
-def matches_path(path, pattern):
+def matches_path(path: str, pattern: str) -> bool:
     return (fnmatch.fnmatchcase(path, pattern)
             or fnmatch.fnmatchcase(resolved_path(path), pattern))
 
 
-def classify_path(path):
+def classify_path(path: str | None) -> str:
     if path is None:
         return "runtime"
     path = resolved_path(path)
@@ -1991,8 +1887,7 @@ def classify_path(path):
         return "system"
     if path.startswith(("/tmp", "/var/tmp", "/private/tmp")):
         return "temporary"
-    if path.startswith("~") or path.startswith("/Users") or \
-            path.startswith("/home"):
+    if path.startswith(("~", "/Users", "/home")):
         return "home"
     if path.startswith("/dev"):
         return "device"
@@ -2001,18 +1896,18 @@ def classify_path(path):
     return "relative"
 
 
-def has_glob(text):
+def has_glob(text: str) -> bool:
     return text is not None and any(ch in text for ch in "*?[")
 
 
-def find_dangers(caps):
+def find_dangers(caps: Capabilities) -> list[Finding]:
     """Checks that run with no policy file, on every script."""
     out = []
 
     for line, title, why in shell_escapes(caps):
         out.append(Finding("danger", title, why, line))
 
-    for line, kind, name in caps.dead:
+    for line, _kind, name in caps.dead:
         out.append(Finding(
             "caution", "Code after the script has already stopped",
             f"Nothing here runs: the block ends at the {name} above it. "
@@ -2143,21 +2038,22 @@ def find_dangers(caps):
                 "Removing system files can leave the machine unbootable.",
                 line))
 
-    for name, line in caps.env_reads:
-        if name in SECRET_ENV:
+    for variable, line in caps.env_reads:
+        if variable in SECRET_ENV:
             out.append(Finding(
-                "caution", f"Reads a secret from the environment ({name})",
+                "caution", f"Reads a secret from the environment ({variable})",
                 "This environment variable normally holds a token or key.",
                 line))
 
-    for name, line in caps.env_writes:
-        if name in LOADER_ENV:
+    for variable, line in caps.env_writes:
+        if variable in LOADER_ENV:
             out.append(Finding(
-                "danger", f"Changes how programs are found or loaded ({name})",
+                "danger", f"Changes how programs are found or "
+                f"loaded ({variable})",
                 "Every command run after this resolves through the new value, "
                 "so a program named later in the script need not be the one "
                 "the reader expects.", line))
-        elif name is None:
+        elif variable is None:
             out.append(Finding(
                 "caution", "Sets an environment variable named at runtime",
                 "Which variable is set cannot be determined before the "
@@ -2231,12 +2127,24 @@ def find_dangers(caps):
 
 # ------------------------------------------------------- effect summary
 
-def _count(items, noun):
+def _count(items: Sequence[object], noun: str) -> str:
     n = len(items)
     return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
-def summarise(caps):
+def exit_statuses(caps: Capabilities) -> list[str]:
+    """Every status the script can quit with, the unreadable one last.
+
+    `quit with status n` has no literal to report. Sorting that absence in
+    among the strings is a TypeError, and the auditor is not allowed one.
+    """
+    known = sorted({c for c, _ in caps.exit_codes if c is not None})
+    if any(c is None for c, _ in caps.exit_codes):
+        known.append("(built at runtime)")
+    return known
+
+
+def summarise(caps: Capabilities) -> str:
     """One paragraph: what will this script actually do?"""
     parts = []
 
@@ -2247,7 +2155,7 @@ def summarise(caps):
         parts.append(f"runs {shown}{more}")
 
     net = sorted({c.program for c in caps.commands
-                  if program_name(c.program) in NETWORK_PROGRAMS})
+                  if c.program and program_name(c.program) in NETWORK_PROGRAMS})
     if net:
         hosts = sorted({h for h, _ in caps.reaches if h != RUNTIME_HOST})
         where = f" ({', '.join(hosts[:3])})" if hosts else ""
@@ -2293,7 +2201,7 @@ def summarise(caps):
     if not parts:
         return "This script does nothing observable outside itself."
 
-    codes = sorted({c for c, _ in caps.exit_codes})
+    codes = exit_statuses(caps)
     tail = ""
     if codes:
         tail = ". It can exit with status " + ", ".join(codes)
@@ -2303,7 +2211,8 @@ def summarise(caps):
     return f"This script {body}{tail}."
 
 
-def verdict(findings, policy_findings=()):
+def verdict(findings: list[Finding],
+            policy_findings: list[PolicyFinding] | tuple[Any, ...] = ()) -> str:
     blocked = [f for f in policy_findings if f[0] == "forbid"]
     if blocked:
         return "blocked"

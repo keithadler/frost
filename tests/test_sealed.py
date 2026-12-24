@@ -11,12 +11,11 @@ import os
 import sys
 
 import pytest
+from helpers import caps_for, dangers_for, out, run, titles
 
-from frostlang.parser import parse, ParseError
-from frostlang.interp import Interpreter, FrostError, to_text, to_argument
-from frostlang.sealed import Sealed, reveal, is_sealed
-
-from helpers import out, run, caps_for, dangers_for, titles
+from frostlang.interp import FrostError, Interpreter, to_argument, to_text
+from frostlang.parser import ParseError, parse
+from frostlang.sealed import Sealed
 
 PLAINTEXT = "ghp_a1b2c3d4e5f6g7h8"
 
@@ -70,7 +69,8 @@ LEAK_ATTEMPTS = [
     'put "x" into holder\nput token after holder\nput holder',
     'put "x" into holder\nput token before holder\nput holder',
     "put 0 into n\nrepeat for each character in token as c\n    put c\nend repeat",
-    "to echo back with value\n    return value\nend echo back\nput the echo back of token",
+    "to echo back with value\n    return value\nend echo back\n"
+    "put the echo back of token",
     "put token into the global kept\nput the global kept",
     "ensure\n    put token\nend ensure\nput \"body\"",
 ]
@@ -106,7 +106,7 @@ def test_a_traceback_repr_redacts():
     assert PLAINTEXT not in repr(sealed)
     assert PLAINTEXT not in str(sealed)
     assert PLAINTEXT not in f"{sealed}"
-    assert PLAINTEXT not in "{}".format(sealed)
+    assert PLAINTEXT not in f"{sealed}"
     assert PLAINTEXT not in to_text(sealed)
 
 
@@ -384,27 +384,27 @@ def test_a_secret_in_the_environment_is_a_caution():
 # ------------------------------------------------------------ the policy
 
 def test_a_policy_can_forbid_reading_a_secret():
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     rules = parse_policy('forbid reading secret "prod/*"')
     hits = check(caps_for('put the secret "prod/db" into p'), rules)
     assert [f for f in hits if f[0] == "forbid"]
 
 
 def test_a_policy_glob_leaves_other_secrets_alone():
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     rules = parse_policy('forbid reading secret "prod/*"')
     assert check(caps_for('put the secret "staging/db" into p'), rules) == []
 
 
 def test_secrets_read_is_countable():
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     rules = parse_policy("forbid more than 1 secrets read")
     src = 'put the secret "a" into x\nput the secret "b" into y'
     assert [f for f in check(caps_for(src), rules) if f[0] == "forbid"]
 
 
 def test_secret_releases_are_countable():
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     rules = parse_policy("forbid any secret releases")
     src = 'put the secret "a" into x\nrun "psql" with x'
     assert [f for f in check(caps_for(src), rules) if f[0] == "forbid"]

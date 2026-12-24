@@ -14,8 +14,15 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
 from frostlang import __version__
-from frostlang.parser import (HARD_WORDS, CHUNK_SINGULAR, CHUNK_PLURAL,
-                              ORDINALS, TRANSFORMS, AGGREGATES, TIME_UNITS)
+from frostlang.parser import (
+    AGGREGATES,
+    CHUNK_PLURAL,
+    CHUNK_SINGULAR,
+    HARD_WORDS,
+    ORDINALS,
+    TIME_UNITS,
+    TRANSFORMS,
+)
 
 OUT = os.path.join(HERE, "editors")
 
@@ -139,7 +146,7 @@ def language_configuration():
     every line, and the two rules drifting apart is exactly what happens when
     the same regex is maintained in two files.
     """
-    from frostlang.formatter import INDENT_AFTER, DEDENT_BEFORE
+    from frostlang.formatter import DEDENT_BEFORE, INDENT_AFTER
     return {
         "comments": {"lineComment": "--"},
         "brackets": [["(", ")"]],

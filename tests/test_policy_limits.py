@@ -9,12 +9,17 @@ All of it is still decided before anything runs, from the parse tree.
 """
 
 import pytest
-
-from frostlang.audit import (parse_policy, check, PolicyError, count_lines,
-                             format_duration, literal_number)
-from frostlang.parser import parse
-
 from helpers import caps_for
+
+from frostlang.audit import (
+    PolicyError,
+    check,
+    count_lines,
+    format_duration,
+    literal_number,
+    parse_policy,
+)
+from frostlang.parser import parse
 
 
 def hits(src, policy):
@@ -129,7 +134,6 @@ CASES = [
 
 @pytest.mark.parametrize("noun,src,expected", CASES)
 def test_each_countable_noun_counts_the_right_thing(noun, src, expected):
-    rules = parse_policy(f"forbid more than {expected} {noun}")
     assert not blocked(src, f"forbid more than {expected} {noun}"), \
         f"{noun}: {expected} should be allowed"
     assert blocked(src, f"forbid more than {expected - 1} {noun}"), \

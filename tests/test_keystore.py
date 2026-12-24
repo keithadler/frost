@@ -13,15 +13,13 @@ import subprocess
 import sys
 
 import pytest
-
 from helpers import REPO
 
 pytest.importorskip("cryptography",
                     reason="the keystore is an optional extra")
 
-from frostlang.keystore import (Keystore, KeystoreError, derive_key,
-                                SCRYPT_N, KEY_BYTES)
 from frostlang import keystore_cli
+from frostlang.keystore import KEY_BYTES, SCRYPT_N, Keystore, KeystoreError, derive_key
 
 VALUE = "hunter2-the-actual-password"
 

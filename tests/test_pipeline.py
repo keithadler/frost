@@ -14,13 +14,12 @@ import subprocess
 import sys
 
 import pytest
-
-from frostlang import sarif, scaffold, cli
-from frostlang.diagnostics import Diagnostic
-from frostlang.audit import audit, parse_policy, check
-from frostlang.parser import parse
-
 from helpers import REPO
+
+from frostlang import cli, options, sarif, scaffold
+from frostlang.audit import audit, check, parse_policy
+from frostlang.diagnostics import Diagnostic
+from frostlang.parser import parse
 
 
 def frost(*args, cwd=None, timeout=60):
@@ -67,7 +66,7 @@ def test_a_repair_becomes_an_applicable_fix(tmp_path):
 def test_a_guess_is_never_offered_as_a_fix():
     """The confidence levels exist so that a guess is not applied unattended,
     and a one-click fix in a review tool is exactly unattended."""
-    from frostlang.diagnostics import Diagnostic, Repair, GUESS, HIGH
+    from frostlang.diagnostics import GUESS, HIGH, Diagnostic, Repair
     d = Diagnostic("error", "x", "m", 1, repairs=[
         Repair("replace-line", 1, "guessed", GUESS)])
     assert "fixes" not in sarif.report("s.frost", [d])["runs"][0]["results"][0]
@@ -137,7 +136,7 @@ def test_completion_comes_from_the_parser_not_a_list():
     """Written beside the parser it would go stale, which is what happened to
     the list of value-taking options."""
     _, out, _ = frost("--completion", "bash")
-    for action in cli.build_parser()._actions:
+    for action in options.build_parser()._actions:
         for flag in action.option_strings:
             assert flag in out, f"{flag} is missing from completion"
 
@@ -424,8 +423,8 @@ def test_a_generated_policy_never_refuses_its_own_script():
     is an obstacle.
     """
     import os
-    from frostlang.audit import audit, check, parse_policy
-    from frostlang.parser import parse
+
+    from frostlang.audit import check, parse_policy
 
     folder = os.path.join(REPO, "examples")
     checked = 0

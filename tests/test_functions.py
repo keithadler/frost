@@ -22,12 +22,10 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO, needs_coreutils, out, run
 
-from frostlang.parser import parse, ParseError
 from frostlang.interp import FrostError
-
-from helpers import REPO, out, run, needs_coreutils
-
+from frostlang.parser import ParseError, parse
 
 # ------------------------------------------------------------------ strings
 

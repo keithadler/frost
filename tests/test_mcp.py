@@ -15,12 +15,10 @@ import os
 import subprocess
 import sys
 
-import pytest
+from helpers import REPO
 
 from frostlang import context, mcp
 from frostlang.parser import parse
-
-from helpers import REPO
 
 
 def talk(*messages):

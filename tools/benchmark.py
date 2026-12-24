@@ -23,9 +23,9 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from frostlang.parser import parse
-from frostlang.audit import audit, find_dangers, summarise
+from frostlang.audit import audit, find_dangers
 from frostlang.formatter import format_source
+from frostlang.parser import parse
 
 EXAMPLES = os.path.join(HERE, "examples")
 
@@ -62,7 +62,8 @@ def real_command_cost(repeats=15):
                     ["sh", "-c", "exit 0"]):
         if shutil.which(command[0]):
             return command[0], median_seconds(
-                lambda: subprocess.run(command, capture_output=True), repeats)
+                lambda command=command: subprocess.run(
+                    command, capture_output=True), repeats)
     return None, None                          # pragma: no cover
 
 

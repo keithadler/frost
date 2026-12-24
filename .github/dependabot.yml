@@ -1,0 +1,16 @@
+# Every action is pinned to a commit, because a tag can be moved after it was
+# read. The cost of a pin is that nothing updates it, so this does.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly

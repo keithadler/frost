@@ -2,12 +2,9 @@
 
 import pytest
 
-from frostlang.parser import parse, ParseError
-from frostlang.lexer import LexError
 from frostlang.formatter import format_source
-
-from helpers import EXAMPLES
-
+from frostlang.lexer import LexError
+from frostlang.parser import ParseError, parse
 
 MESSY = '''
 put   "a"    into greeting
@@ -27,8 +24,8 @@ run "echo" with "a","b" ,  "c"
 
 
 def tree_shape(src):
-    import re as _re
     import pprint as _pp
+    import re as _re
     return _re.sub(r"line=\d+", "line=?", _pp.pformat(parse(src)))
 
 

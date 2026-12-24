@@ -13,10 +13,9 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from frostlang.parser import parse, HARD_WORDS, CHUNK_SINGULAR, CHUNK_PLURAL, ORDINALS
-from frostlang.audit import (audit, find_dangers, summarise, verdict,
-                             parse_policy, check)
-from frostlang.cli import audit_json
+from frostlang.audit import audit, check, find_dangers, parse_policy, verdict
+from frostlang.parser import CHUNK_PLURAL, CHUNK_SINGULAR, HARD_WORDS, ORDINALS, parse
+from frostlang.session import audit_json
 
 OUT = os.path.join(HERE, "audit.html")
 

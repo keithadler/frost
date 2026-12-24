@@ -3,9 +3,16 @@
 
 __version__ = "0.10.0"
 
-from .lexer import tokenize, LexError
-from .parser import parse, ParseError
-from .interp import Interpreter, FrostError
+from .interp import FrostError, Interpreter
+from .lexer import LexError, tokenize
+from .parser import ParseError, parse
 
-__all__ = ["tokenize", "parse", "Interpreter",
-           "LexError", "ParseError", "FrostError", "__version__"]
+__all__ = [
+           "FrostError",
+           "Interpreter",
+           "LexError",
+           "ParseError",
+           "__version__",
+           "parse",
+           "tokenize",
+]

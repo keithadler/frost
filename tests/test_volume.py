@@ -17,13 +17,12 @@ import subprocess
 import sys
 
 import pytest
-
-from frostlang.audit import parse_policy, volume_limits, PolicyError
-from frostlang.cli import parse_size
-from frostlang.interp import Interpreter, VolumeExceeded, format_bytes
-from frostlang.parser import parse
-
 from helpers import REPO, needs_coreutils
+
+from frostlang.audit import PolicyError, parse_policy, volume_limits
+from frostlang.interp import Interpreter, VolumeExceeded, format_bytes
+from frostlang.options import parse_size
+from frostlang.parser import parse
 
 
 def frost(*args, timeout=60):

@@ -45,21 +45,25 @@ refusal, not a shrug. An unverifiable signature is not a valid one.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import base64
 import json
 import os
+from collections.abc import Sequence
+from typing import Any
 
 PREFIX = "k"            # so a key in a log line is recognisable at a glance
 
 
 class SigningError(Exception):
-    def __init__(self, msg, hint=None):
+    def __init__(self, msg: str, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.hint = hint
 
 
-def available():
+def available() -> bool:
     try:
         from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa
         return True
@@ -67,7 +71,7 @@ def available():
         return False
 
 
-def _require():
+def _require() -> None:
     if not available():
         raise SigningError(
             "signing needs the cryptography package",
@@ -75,22 +79,22 @@ def _require():
                  "keystore uses")
 
 
-def _encode(raw):
+def _encode(raw: bytes) -> str:
     return PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode(text):
+def _decode(text: str) -> bytes:
     if not text.startswith(PREFIX):
         raise SigningError(f"{text[:12]!r} is not a frost key")
     body = text[len(PREFIX):]
     return base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
 
 
-def generate():
+def generate() -> tuple[str, str]:
     """A new approver key, as (private, public) in frost's text form."""
     _require()
-    from cryptography.hazmat.primitives.asymmetric import ed25519
     from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
 
     private = ed25519.Ed25519PrivateKey.generate()
     raw_private = private.private_bytes(
@@ -103,10 +107,10 @@ def generate():
     return _encode(raw_private), _encode(raw_public)
 
 
-def public_of(private_text):
+def public_of(private_text: str) -> str:
     _require()
-    from cryptography.hazmat.primitives.asymmetric import ed25519
     from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
 
     private = ed25519.Ed25519PrivateKey.from_private_bytes(
         _decode(private_text))
@@ -115,7 +119,7 @@ def public_of(private_text):
         format=serialization.PublicFormat.Raw))
 
 
-def write_key(path, private_text):
+def write_key(path: str, private_text: str) -> None:
     """Private keys go out at 0600 or not at all."""
     directory = os.path.dirname(os.path.abspath(path))
     if directory:
@@ -125,7 +129,7 @@ def write_key(path, private_text):
         fh.write(private_text + "\n")
 
 
-def read_key(path):
+def read_key(path: str) -> str:
     try:
         with open(path) as fh:
             return fh.read().strip()
@@ -133,7 +137,7 @@ def read_key(path):
         raise SigningError(f"cannot read the signing key: {e}")
 
 
-def payload(approval):
+def payload(approval: dict[str, Any]) -> bytes:
     """The bytes a signature covers: everything except the signature value.
 
     Note *value*, not the whole signature block. The first version of this
@@ -156,7 +160,8 @@ def payload(approval):
                       separators=(",", ":")).encode("utf-8")
 
 
-def sign(approval, private_text, approver):
+def sign(approval: dict[str, Any], private_text: str,
+         approver: str) -> dict[str, Any]:
     _require()
     from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -174,7 +179,8 @@ def sign(approval, private_text, approver):
     return signed
 
 
-def verify(approval, trusted=()):
+def verify(approval: dict[str, Any],
+           trusted: Sequence[str] = ()) -> tuple[bool, str]:
     """Whether this approval was signed by somebody the policy trusts.
 
     Returns (ok, reason). Every failure is a refusal with a sentence, because
@@ -200,8 +206,8 @@ def verify(approval, trusted=()):
                        "package is missing, and an unverifiable signature is "
                        "not a valid one")
 
-    from cryptography.hazmat.primitives.asymmetric import ed25519
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import ed25519
 
     try:
         public = ed25519.Ed25519PublicKey.from_public_bytes(_decode(key))

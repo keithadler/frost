@@ -11,8 +11,8 @@
 # the wheel and not from the source tree:
 #
 #   python -m build --outdir dist
-#   docker build --build-arg FROST_VERSION=0.9.3 -t frost .
-FROM python:3.12-slim
+#   docker build --build-arg FROST_VERSION=0.10.0 -t frost .
+FROM python:3.14-slim
 
 # From the wheel this release already built and published, copied into the
 # context, rather than fetched back from PyPI.
@@ -43,8 +43,10 @@ RUN useradd --create-home --uid 1000 frost
 USER frost
 WORKDIR /work
 
-# --check rather than a bare frost, so `docker run ... script.frost` reviews
-# by default and running takes a deliberate override.
+# A bare frost, so the image takes the same arguments as the command. That
+# includes running: `docker run ... script.frost` executes the script, and
+# reviewing one means asking for it, with `--check --strict script.frost`. Given
+# nothing at all, it prints the help.
 ENTRYPOINT ["frost"]
 CMD ["--help"]
 

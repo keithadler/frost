@@ -16,11 +16,10 @@ rather than inventing a `set` keyword: `the environment variable "N"` and
 import os
 
 import pytest
+from helpers import caps_for, needs_coreutils, out, run
 
-from frostlang.parser import parse, ParseError
 from frostlang.interp import FrostError
-
-from helpers import out, run, caps_for, needs_coreutils
+from frostlang.parser import ParseError, parse
 
 needs_sort = pytest.mark.skipif(
     not __import__("shutil").which("sort"), reason="no 'sort' on PATH")
@@ -38,7 +37,8 @@ def test_text_can_be_fed_to_a_program():
 
 @needs_wc
 def test_input_is_combined_with_arguments():
-    assert out(r'run "wc" with "-l" reading "a\nb\nc"' "\nput the first word of it") == "3"
+    assert out(r'run "wc" with "-l" reading "a\nb\nc"'
+               "\nput the first word of it") == "3"
 
 
 @needs_sort

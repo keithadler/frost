@@ -1,10 +1,9 @@
 """Concatenation, arithmetic, comparison and logical operators."""
 
 import pytest
+from helpers import out, run
 
 from frostlang.interp import FrostError
-
-from helpers import out, run
 
 
 def test_concatenation():

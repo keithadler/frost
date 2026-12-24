@@ -37,12 +37,11 @@ import random
 import subprocess
 
 import pytest
+from helpers import needs_coreutils
 
-from frostlang.audit import audit, RUNTIME_HOST
+from frostlang.audit import audit
 from frostlang.interp import Interpreter
 from frostlang.parser import parse
-
-from helpers import needs_coreutils
 
 ROUNDS = int(os.environ.get("FROST_PROPERTY_ROUNDS", "120"))
 
@@ -136,7 +135,7 @@ def a_script(rng, folder):
             lines.append(f'if "{index}" is "{index}" then')
             lines.append(f'    put "taken" into file "{path}"')
             lines.append("else")
-            lines.append(f'    run "echo" with "not taken"')
+            lines.append('    run "echo" with "not taken"')
             lines.append("end if")
         elif shape == "loop":
             lines.append(f"repeat {rng.randint(1, 3)} times")
@@ -263,7 +262,6 @@ def test_the_manifest_never_understates_what_a_script_did(seed, tmp_path,
 def test_the_generator_produces_scripts_with_effects():
     """Guards every property above from passing on empty scripts, which is
     how a check that has stopped looking reports success."""
-    rng = random.Random(0)
     seen = {"commands": 0, "writes": 0, "reads": 0, "deletes": 0, "env": 0}
     for seed in range(ROUNDS):
         source, _ = a_script(random.Random(seed), "/tmp/x")

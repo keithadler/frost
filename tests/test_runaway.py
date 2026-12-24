@@ -13,11 +13,10 @@ import sys
 import time
 
 import pytest
-
-from frostlang.audit import audit, find_dangers, verdict, parse_policy
-from frostlang.parser import parse
-
 from helpers import REPO
+
+from frostlang.audit import audit, find_dangers, parse_policy, verdict
+from frostlang.parser import parse
 
 
 def frost(*args, cwd=None, timeout=60):

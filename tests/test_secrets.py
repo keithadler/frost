@@ -1,11 +1,16 @@
 """Secret reads and the exfiltration shape: secrets read, then network."""
 
 import pytest
+from helpers import (
+    caps_for,
+    dangers_for,
+    example,
+    example_capabilities,
+    example_names,
+    titles,
+)
 
-from frostlang.audit import find_dangers, verdict, check, parse_policy
-
-from helpers import (caps_for, dangers_for, titles, example,
-                     example_names, example_capabilities)
+from frostlang.audit import check, find_dangers, parse_policy, verdict
 
 
 def test_secret_path_behind_a_variable_prefix_is_caught():

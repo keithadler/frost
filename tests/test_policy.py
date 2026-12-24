@@ -1,11 +1,9 @@
 """Policy files: rules checked against the tree before anything runs."""
 
 import pytest
-
-from frostlang.audit import parse_policy, check, PolicyError
-
 from helpers import caps_for
 
+from frostlang.audit import PolicyError, check, parse_policy
 
 POLICY = '''
 forbid running "rm" with "-rf"
@@ -305,7 +303,7 @@ def test_a_script_with_no_escape_passes_the_count():
 def test_the_count_and_the_findings_cannot_disagree():
     """Both read the same detector. Two answers to one question is how a
     manifest ends up describing something no rule can refuse."""
-    from frostlang.audit import shell_escapes, find_dangers
+    from frostlang.audit import find_dangers, shell_escapes
 
     source = ('run "sh" with "-c", "id"\n'
               'run "xargs" with "sh", "-c", "id"\n'

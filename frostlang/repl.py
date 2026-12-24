@@ -10,11 +10,14 @@ parser and interpreter as a script, so anything that works here works there.
 """
 # SPDX-License-Identifier: MIT
 
-import sys
+from __future__ import annotations
 
+import sys
+from typing import TextIO
+
+from .interp import FrostError, Interpreter, to_text
 from .lexer import LexError
-from .parser import Parser, ParseError, STATEMENT_STARTERS
-from .interp import Interpreter, FrostError, to_text
+from .parser import STATEMENT_STARTERS, ParseError, Parser
 
 SAMPLE = """10.0.0.1 GET /index.html 200 0.014
 10.0.0.2 POST /api/login 500 1.221
@@ -47,7 +50,8 @@ Anything valid in a script is valid here, including whole statements:
 
 
 class Repl:
-    def __init__(self, subject=None, out=None):
+    def __init__(self, subject: str | None = None,
+                 out: TextIO | None = None) -> None:
         self.interp = Interpreter()
         self.interp.it = subject if subject is not None else SAMPLE
         # Resolved per instance, not bound once at import: a default of
@@ -55,12 +59,12 @@ class Repl:
         # module was first imported, which nothing can redirect afterwards.
         self.out = out if out is not None else sys.stdout
 
-    def write(self, text=""):
+    def write(self, text: str = "") -> None:
         self.out.write(text + "\n")
 
     # -- one line at a time, so this is testable without a terminal
 
-    def handle(self, line):
+    def handle(self, line: str) -> bool:
         line = line.strip()
         if not line:
             return True
@@ -82,7 +86,7 @@ class Repl:
         return True
 
     @staticmethod
-    def render(value):
+    def render(value: str | int | list[str]) -> str:
         if isinstance(value, list):
             if not value:
                 return "(no matches)"
@@ -92,7 +96,7 @@ class Repl:
         rendered = to_text(value)
         return rendered if rendered != "" else "(empty)"
 
-    def evaluate(self, line):
+    def evaluate(self, line: str) -> str | int | list[str] | None:
         """Read the line as an expression; fall back to a statement.
 
         When both readings fail, report the one the user more likely meant:
@@ -123,13 +127,13 @@ class Repl:
             self.interp.exec_statement(stmt)
         return None
 
-    def report(self, kind, e):
+    def report(self, kind: str, e: Exception) -> None:
         self.write(f"  {kind.lower()}: {getattr(e, 'msg', e)}")
         hint = getattr(e, "hint", None)
         if hint:
             self.write(f"  hint: {hint}")
 
-    def command(self, line):
+    def command(self, line: str) -> bool:
         word, _, rest = line.partition(" ")
         rest = rest.strip()
 
@@ -172,7 +176,8 @@ class Repl:
 
         return True
 
-    def run(self, stream=None, interactive=True):
+    def run(self, stream: TextIO | None = None,
+            interactive: bool = True) -> int:
         stream = stream or sys.stdin
         if interactive:
             self.write(BANNER)
@@ -189,7 +194,7 @@ class Repl:
                 return 0
 
 
-def main(subject_path=None):
+def main(subject_path: str | None = None) -> int:
     subject = None
     if subject_path:
         try:

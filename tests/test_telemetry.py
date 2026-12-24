@@ -15,12 +15,11 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import telemetry as T
 from frostlang.audit import audit
 from frostlang.parser import parse
-
-from helpers import REPO
 
 
 def frost(*args, cwd=None, timeout=60):
@@ -679,3 +678,39 @@ def test_the_sink_closes_a_stream_it_was_given():
     stream = _io.StringIO()
     T.Sink(stream, run_id="r", script="s").close()
     assert stream.closed
+
+
+# --------------------------------------------- every way of not running at all
+
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_a_refusal_closes_the_log_whichever_way_it_is_reported(tmp_path, extra):
+    """With --json the refusal returned before the log was closed, so the run
+    a security team most wants to see started and never ended."""
+    s = script(tmp_path, 'run "curl" with "https://x.example"\n')
+    policy = tmp_path / "p.policy"
+    policy.write_text('forbid running "curl"\n')
+    log = str(tmp_path / "e.ndjson")
+    status, _, _ = frost("--events", log, "--policy", str(policy), *extra, s)
+    assert status == 3
+    last = events_of(log)[-1]
+    assert (last["event"], last["status"], last["refused"]) == (
+        "run.finish", 3, "policy")
+
+
+def test_a_run_that_could_not_be_set_up_closes_the_log_too(tmp_path):
+    s = script(tmp_path, 'put "x"\n')
+    log = str(tmp_path / "e.ndjson")
+    status, _, _ = frost("--events", log, "--as-approved", s)
+    assert status == 2
+    assert (events_of(log)[-1]["event"], events_of(log)[-1]["status"]) == (
+        "run.finish", 2)
+
+
+def test_events_on_standard_error_leave_it_open(tmp_path):
+    """The log borrowed standard error and closed it, so whatever frost said
+    next, here that the recording was saved, was a crash."""
+    s = script(tmp_path, 'put "x"\n')
+    status, _, err = frost("--events", "-", "--record",
+                           str(tmp_path / "r.json"), s)
+    assert status == 0
+    assert "recorded" in err and "closed file" not in err

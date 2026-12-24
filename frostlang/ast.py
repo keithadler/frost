@@ -1,386 +1,456 @@
-"""AST node definitions for frost."""
+"""AST node definitions for frost, and the one way to walk them."""
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, TypeAlias
+
+if TYPE_CHECKING:
+    from .modules import Ceiling
+
+
+class Node:
+    """Anything the parser can put in a tree.
+
+    `line` is a plain class attribute rather than a field, so the few nodes
+    that never carry one (the assignment targets) still answer the question,
+    and `vars(node)` stays exactly the fields the node declares.
+    """
+    line: int = 0
+
+
+def _gather(items: list[Any], into: list[Node]) -> None:
+    """The nodes in a list field, however nested the list is."""
+    for item in items:
+        if isinstance(item, Node):
+            into.append(item)
+        elif isinstance(item, list):
+            _gather(item, into)
+
+
+def children(node: Node) -> list[Node]:
+    """The nodes directly under `node`, in the order they were written."""
+    found: list[Node] = []
+    for value in vars(node).values():
+        if isinstance(value, Node):
+            found.append(value)
+        elif isinstance(value, list):
+            _gather(value, found)
+    return found
+
+
+def walk(tree: Node | Iterable[Node]) -> list[Node]:
+    """Every node in a tree, each before anything beneath it.
+
+    Every question the analysis asks is a question about all of the tree, and
+    each one used to carry its own copy of this recursion. A copy that forgot
+    to descend into lists would have understated a manifest without failing.
+
+    A stack rather than recursion, so depth costs memory and not Python
+    frames; and lists rather than generators, because this runs over every
+    small expression in a script and resuming nested generators was a third
+    of the time an audit took.
+    """
+    stack = [tree] if isinstance(tree, Node) else list(tree)[::-1]
+    found: list[Node] = []
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        under = children(node)
+        if under:
+            under.reverse()
+            stack += under
+    return found
+
+
+def blocks(node: Node) -> Iterator[list[Any]]:
+    """The non-empty lists of nodes under `node`: its bodies and arguments."""
+    for value in vars(node).values():
+        if (isinstance(value, list) and value
+                and all(isinstance(item, Node) for item in value)):
+            yield value
 
 
 # ---------------------------------------------------------------- expressions
 
 @dataclass
-class Lit:
+class Lit(Node):
     value: Any
     line: int = 0
 
 
 @dataclass
-class Var:
+class Var(Node):
     name: str
     line: int = 0
 
 
 @dataclass
-class ItRef:
+class ItRef(Node):
     line: int = 0
 
 
 @dataclass
-class ResultRef:
+class ResultRef(Node):
     line: int = 0
 
 
 @dataclass
-class ErrorRef:
+class ErrorRef(Node):
     """`the error output`: what the last command wrote to standard error."""
     line: int = 0
 
 
 @dataclass
-class EmptyRecord:
+class EmptyRecord(Node):
     line: int = 0
 
 
 @dataclass
-class FieldRef:
-    key: Any
-    source: Any
+class FieldRef(Node):
+    key: Node
+    source: Node
     line: int = 0
 
 
 @dataclass
-class FieldTarget:
-    key: Any
-    source: Any
+class FieldTarget(Node):
+    key: Node
+    source: VarTarget | GlobalTarget
 
 
 @dataclass
-class JsonOf:
-    expr: Any
+class JsonOf(Node):
+    expr: Node
     line: int = 0
 
 
 @dataclass
-class JsonTextOf:
-    expr: Any
+class JsonTextOf(Node):
+    expr: Node
     line: int = 0
 
 
 @dataclass
-class KeysOf:
-    expr: Any
+class KeysOf(Node):
+    expr: Node
     line: int = 0
 
 
 @dataclass
-class ValuesOf:
-    expr: Any
+class ValuesOf(Node):
+    expr: Node
     line: int = 0
 
 
 @dataclass
-class RunIdRef:
+class RunIdRef(Node):
     """`the run id`: this execution's identity, stable for the whole run."""
     line: int = 0
 
 
 @dataclass
-class ClockRef:
+class ClockRef(Node):
     """`the current date` and friends. A reading, not a constant."""
     which: str
     line: int = 0
 
 
 @dataclass
-class Wait:
-    seconds: Any
+class Wait(Node):
+    seconds: Node
     line: int = 0
 
 
 @dataclass
-class BinOp:
+class BinOp(Node):
     op: str
-    left: Any
-    right: Any
+    left: Node
+    right: Node
     line: int = 0
 
 
 @dataclass
-class UnaryOp:
+class UnaryOp(Node):
     op: str
-    operand: Any
+    operand: Node
     line: int = 0
 
 
 @dataclass
-class Compare:
+class Compare(Node):
     op: str
-    left: Any
-    right: Any
+    left: Node
+    right: Node | None         # None for `is empty` and `is not empty`
     line: int = 0
 
 
 @dataclass
-class Logical:
+class Logical(Node):
     op: str
-    left: Any
-    right: Any
+    left: Node
+    right: Node
     line: int = 0
 
 
 @dataclass
-class Chunk:
+class Chunk(Node):
     """A chunk expression: `the third word of X`, `lines 2 to 5 of X`."""
     kind: str                  # character | word | line | item
-    start: Any                 # expression, or the strings 'last'/'middle'/'any'
-    end: Optional[Any]         # expression for ranges, else None
-    source: Any
+    start: Node | str          # expression, or the strings 'last'/'middle'/'any'
+    end: Node | None           # expression for ranges, else None
+    source: Node
     line: int = 0
 
 
 @dataclass
-class CountOf:
+class CountOf(Node):
     kind: str
-    source: Any
+    source: Node
     line: int = 0
 
 
 @dataclass
-class LengthOf:
-    source: Any
+class LengthOf(Node):
+    source: Node
     line: int = 0
 
 
 @dataclass
-class FileRef:
-    path: Any
+class FileRef(Node):
+    path: Node
     line: int = 0
 
 
 @dataclass
-class FileExists:
-    path: Any
+class FileExists(Node):
+    path: Node
     line: int = 0
 
 
 @dataclass
-class FolderExists:
-    path: Any
+class FolderExists(Node):
+    path: Node
     line: int = 0
 
 
 @dataclass
-class Padded:
-    value: Any
-    width: Any
+class Padded(Node):
+    value: Node
+    width: Node
     side: str = "right"
     line: int = 0
 
 
 @dataclass
-class DurationOf:
-    seconds: Any
+class DurationOf(Node):
+    seconds: Node
     line: int = 0
 
 
 @dataclass
-class SortedBy:
+class SortedBy(Node):
     """`the sorted X by <key>`, where `each` is the item being weighed."""
-    source: Any
-    key: Any
+    source: Node
+    key: Node
     line: int = 0
 
 
 @dataclass
-class EachRef:
+class EachRef(Node):
     line: int = 0
 
 
 @dataclass
-class EnvRef:
-    name: Any
+class EnvRef(Node):
+    name: Node
     line: int = 0
 
 
 @dataclass
-class CurrentFolder:
+class CurrentFolder(Node):
     line: int = 0
 
 
 @dataclass
-class GlobalRef:
+class GlobalRef(Node):
     """`the global total`: reads past a handler's local of the same name."""
     name: str
     line: int = 0
 
 
 @dataclass
-class ArgList:
+class ArgList(Node):
     """`the arguments`: command line arguments as a list value."""
     line: int = 0
 
 
 @dataclass
-class StdInRef:
+class StdInRef(Node):
     """`the standard input`: everything piped into the script."""
     line: int = 0
 
 
 @dataclass
-class SecretRef:
+class SecretRef(Node):
     """`the secret "db password"`: a value read from the keystore.
 
     Which secrets a script asks for is a capability, so it is reported by
     --explain and can be refused by a policy or by the role before the script
     runs at all.
     """
-    name: Any
+    name: Node
     line: int = 0
 
 
 @dataclass
-class SecretEnvRef:
+class SecretEnvRef(Node):
     """`the secret environment variable "GITHUB_TOKEN"`: sealed on read."""
-    name: Any
+    name: Node
     line: int = 0
 
 
 @dataclass
-class SecretFileRef:
+class SecretFileRef(Node):
     """`the secret file "~/.ssh/id_rsa"`: sealed on read."""
-    path: Any
+    path: Node
     line: int = 0
 
 
 @dataclass
-class ChunkList:
+class ChunkList(Node):
     """`the words of X`: every chunk at once, as a list.
 
     The singular form addresses one chunk; the plural with no index is the
     whole set. That makes splitting fall out of the grammar already there.
     """
     kind: str                  # character | word | line | item
-    source: Any
+    source: Node
     line: int = 0
 
 
 @dataclass
-class EmptyList:
+class EmptyList(Node):
     """`the empty list`: something to append to."""
     line: int = 0
 
 
 @dataclass
-class Transform:
+class Transform(Node):
     """`the uppercase X`: one value in, one value out."""
     op: str                    # uppercase | lowercase | trimmed | sorted
                                # | reversed | unique | rounded | absolute
-    source: Any
+    source: Node
     line: int = 0
 
 
 @dataclass
-class Aggregate:
+class Aggregate(Node):
     """`the sum of X`: a list of numbers in, one number out."""
     op: str                    # sum | largest | smallest | average
-    source: Any
+    source: Node
     line: int = 0
 
 
 @dataclass
-class SplitBy:
+class SplitBy(Node):
     """`X split by "|"`: text to a list on any delimiter."""
-    source: Any
-    separator: Any
+    source: Node
+    separator: Node
     line: int = 0
 
 
 @dataclass
-class JoinedBy:
+class JoinedBy(Node):
     """`X joined by ", "`: a list back to text."""
-    source: Any
-    separator: Any
+    source: Node
+    separator: Node
     line: int = 0
 
 
 @dataclass
-class FuncCall:
+class FuncCall(Node):
     """`the double of 5`: a handler called from inside an expression."""
     name: str
-    args: List[Any] = field(default_factory=list)
+    args: list[Node] = field(default_factory=list)
     line: int = 0
 
 
 # ----------------------------------------------------------------- statements
 
 @dataclass
-class VarTarget:
+class VarTarget(Node):
     name: str
 
 
 @dataclass
-class StreamTarget:
+class StreamTarget(Node):
     name: str          # output | error
 
 
 @dataclass
-class FileTarget:
-    path: Any
+class FileTarget(Node):
+    path: Node
 
 
 @dataclass
-class GlobalTarget:
+class GlobalTarget(Node):
     """`the global total` in target position, writes past the local scope."""
     name: str
 
 
 @dataclass
-class EnvTarget:
+class EnvTarget(Node):
     """`the environment variable "NAME"` in target position."""
-    name: Any
+    name: Node
 
 
 @dataclass
-class FolderTarget:
+class FolderTarget(Node):
     """`the current folder` in target position."""
 
 
+Target: TypeAlias = (VarTarget | GlobalTarget | StreamTarget | FileTarget
+                     | EnvTarget | FolderTarget | FieldTarget)
+
+
 @dataclass
-class Put:
-    expr: Any
-    # VarTarget | GlobalTarget | StreamTarget | FileTarget | EnvTarget
-    # | FolderTarget | None
-    target: Any
+class Put(Node):
+    expr: Node
+    target: Target | None
     mode: str = "into"         # into | before | after
     # `with fields "a", "b"`: the shape the author says the value has. None
     # means no claim was made, which is not the same as claiming nothing.
-    fields: Optional[List[str]] = None
+    fields: list[str] | None = None
     line: int = 0
 
 
 @dataclass
-class Run:
-    program: Any
-    args: List[Any] = field(default_factory=list)
+class Run(Node):
+    program: Node
+    args: list[Node] = field(default_factory=list)
     checked: bool = True
-    timeout: Optional[Any] = None
-    stdin: Optional[Any] = None     # `reading EXPR`: text on the child's stdin
-    folder: Optional[Any] = None    # `in folder EXPR`: the child's cwd
+    timeout: Node | None = None
+    stdin: Node | None = None     # `reading EXPR`: text on the child's stdin
+    folder: Node | None = None    # `in folder EXPR`: the child's cwd
     streaming: bool = False         # `showing output`: inherit the terminal
     line: int = 0
 
 
 @dataclass
-class Pipe:
-    stages: List[Run] = field(default_factory=list)
+class Pipe(Node):
+    stages: list[Run] = field(default_factory=list)
     checked: bool = True
-    timeout: Optional[Any] = None
-    stdin: Optional[Any] = None     # feeds the first stage
-    folder: Optional[Any] = None    # applies to every stage
+    timeout: Node | None = None
+    stdin: Node | None = None     # feeds the first stage
+    folder: Node | None = None    # applies to every stage
     line: int = 0
 
 
 @dataclass
-class Use:
+class Use(Node):
     """`use "lib/db.frost" for the connect which may run "psql"`.
 
     The path is a string literal and the parser enforces that: a computed
@@ -393,162 +463,162 @@ class Use:
     do nothing but compute.
     """
     path: str
-    names: List[str] = field(default_factory=list)
-    ceiling: Any = None                    # modules.Ceiling, or None for bare
+    names: list[str] = field(default_factory=list)
+    ceiling: Ceiling | None = None         # None for a bare import
     line: int = 0
 
 
 @dataclass
-class Ensure:
+class Ensure(Node):
     """A cleanup block, registered when reached and run when the script ends.
 
     Registered blocks run in reverse order, whether the script finished, hit
     an error, quit, or was interrupted. This is what makes abort-on-failure
     survivable: a lock file taken on line 3 is still released.
     """
-    block: List[Any] = field(default_factory=list)
+    block: list[Node] = field(default_factory=list)
     line: int = 0
 
 
 @dataclass
-class If:
-    cond: Any
-    then_block: List[Any]
-    else_block: Optional[List[Any]]
+class If(Node):
+    cond: Node
+    then_block: list[Node]
+    else_block: list[Node] | None
     line: int = 0
 
 
 @dataclass
-class RepeatTimes:
-    count: Any
-    block: List[Any]
+class RepeatTimes(Node):
+    count: Node
+    block: list[Node]
     line: int = 0
 
 
 @dataclass
-class RepeatWith:
+class RepeatWith(Node):
     var: str
-    start: Any
-    stop: Any
-    step: Any
-    block: List[Any]
+    start: Node
+    stop: Node
+    step: Node | None          # None counts towards `stop` by one
+    block: list[Node]
     line: int = 0
 
 
 @dataclass
-class RepeatForEach:
+class RepeatForEach(Node):
     kind: str
-    source: Any
+    source: Node
     var: str
-    block: List[Any]
+    block: list[Node]
     line: int = 0
 
 
 @dataclass
-class RepeatWhile:
-    cond: Any
-    block: List[Any]
+class RepeatWhile(Node):
+    cond: Node
+    block: list[Node]
     until: bool = False
     line: int = 0
 
 
 @dataclass
-class RepeatForever:
-    block: List[Any]
+class RepeatForever(Node):
+    block: list[Node]
     line: int = 0
 
 
 @dataclass
-class ExitRepeat:
+class ExitRepeat(Node):
     line: int = 0
 
 
 @dataclass
-class NextRepeat:
+class NextRepeat(Node):
     line: int = 0
 
 
 @dataclass
-class Quit:
-    status: Optional[Any]
+class Quit(Node):
+    status: Node | None
     line: int = 0
 
 
 @dataclass
-class HandlerDef:
+class HandlerDef(Node):
     name: str
-    params: List[str]
-    block: List[Any]
+    params: list[str]
+    block: list[Node]
     line: int = 0
 
 
 @dataclass
-class Call:
+class Call(Node):
     name: str
-    args: List[Any]
+    args: list[Node]
     line: int = 0
 
 
 @dataclass
-class Return:
-    expr: Optional[Any]
+class Return(Node):
+    expr: Node | None
     line: int = 0
 
 
 @dataclass
-class Arith:
+class Arith(Node):
     """`add 1 to counter`, `subtract 2 from the global counter`."""
     op: str
-    amount: Any
-    target: Any                # VarTarget | GlobalTarget
+    amount: Node
+    target: VarTarget | GlobalTarget
     line: int = 0
 
 
 @dataclass
-class DeleteFile:
-    path: Any
+class DeleteFile(Node):
+    path: Node
     line: int = 0
 
 
 # ------------------------------------------------------- pattern matching
 
 @dataclass
-class Matches:
+class Matches(Node):
     """`X matches "regex"`: boolean, and records capture groups."""
-    subject: Any
-    pattern: Any
+    subject: Node
+    pattern: Node
     line: int = 0
 
 
 @dataclass
-class IsLike:
+class IsLike(Node):
     """`X is like "*.tmp"`: shell-style glob, no regex knowledge needed."""
-    subject: Any
-    pattern: Any
+    subject: Node
+    pattern: Node
     line: int = 0
 
 
 @dataclass
-class MatchGroups:
+class MatchGroups(Node):
     """The capture groups of the most recent successful match."""
     line: int = 0
 
 
 @dataclass
-class WholeMatch:
+class WholeMatch(Node):
     line: int = 0
 
 
 @dataclass
-class EveryMatch:
-    pattern: Any
-    source: Any
+class EveryMatch(Node):
+    pattern: Node
+    source: Node
     line: int = 0
 
 
 @dataclass
-class Replace:
-    pattern: Any
-    replacement: Any
-    target: Any                # VarTarget | GlobalTarget
+class Replace(Node):
+    pattern: Node
+    replacement: Node
+    target: VarTarget | GlobalTarget
     line: int = 0

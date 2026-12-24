@@ -58,16 +58,19 @@ projects that run neither and keep credentials in a `.env` nobody encrypts.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import base64
 import json
 import os
 import re
 import secrets
+from typing import Any
 
 VERSION = 1
 
 
-def _now():
+def _now() -> str:
     """An ISO timestamp in UTC, for the trail.
 
     Keystore administration is a person at a terminal, not a script being
@@ -76,7 +79,7 @@ def _now():
     """
     import datetime
 
-    return datetime.datetime.now(datetime.timezone.utc).replace(
+    return datetime.datetime.now(datetime.UTC).replace(
         microsecond=0).isoformat()
 
 # scrypt parameters. n=2**15 costs roughly 100ms and 32MB per derivation,
@@ -102,7 +105,7 @@ MISSING_DEPENDENCY = (
     "Everything else in frost works without it.")
 
 
-def _aesgcm():
+def _aesgcm() -> type:
     """The cipher, imported only when a keystore is actually used."""
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -111,7 +114,7 @@ def _aesgcm():
     return AESGCM
 
 
-def _x25519():
+def _x25519() -> Any:
     try:
         from cryptography.hazmat.primitives.asymmetric import x25519
     except ImportError:                                   # pragma: no cover
@@ -119,7 +122,8 @@ def _x25519():
     return x25519
 
 
-def _wrap_to_public(public_bytes, data_key, context):
+def _wrap_to_public(public_bytes: bytes, data_key: bytes,
+                    context: bytes) -> dict[str, str]:
     """Seal `data_key` to a role's public key. No passphrase involved.
 
     An ephemeral keypair per wrapping, so the same data key sealed twice
@@ -142,7 +146,8 @@ def _wrap_to_public(public_bytes, data_key, context):
     return blob
 
 
-def _unwrap_with_private(private_bytes, blob, context):
+def _unwrap_with_private(private_bytes: bytes, blob: dict[str, str],
+                         context: bytes) -> bytes:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
     x25519 = _x25519()
@@ -158,18 +163,18 @@ def _unwrap_with_private(private_bytes, blob, context):
     return _decrypt(wrapping_key, blob, context, what="key")
 
 
-def _b64(raw):
+def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-def _unb64(text):
+def _unb64(text: str) -> bytes:
     try:
         return base64.b64decode(text.encode("ascii"), validate=True)
     except Exception:
         raise KeystoreError("the keystore file is corrupt: bad base64")
 
 
-def derive_key(passphrase, salt):
+def derive_key(passphrase: str | bytes, salt: bytes) -> bytes:
     """A role's key from its passphrase. Deliberately slow."""
     import hashlib
     if isinstance(passphrase, str):
@@ -179,7 +184,8 @@ def derive_key(passphrase, salt):
                           maxmem=SCRYPT_N * SCRYPT_R * 200)
 
 
-def _encrypt(key, plaintext, associated=b""):
+def _encrypt(key: bytes, plaintext: str | bytes,
+             associated: bytes = b"") -> dict[str, str]:
     AESGCM = _aesgcm()
     nonce = secrets.token_bytes(NONCE_BYTES)
     raw = plaintext if isinstance(plaintext, bytes) \
@@ -188,7 +194,8 @@ def _encrypt(key, plaintext, associated=b""):
     return {"nonce": _b64(nonce), "ciphertext": _b64(ciphertext)}
 
 
-def _decrypt(key, blob, associated=b"", what="value"):
+def _decrypt(key: bytes, blob: dict[str, str], associated: bytes = b"",
+             what: str = "value") -> bytes:
     AESGCM = _aesgcm()
     try:
         return AESGCM(key).decrypt(_unb64(blob["nonce"]),
@@ -207,21 +214,23 @@ def _decrypt(key, blob, associated=b"", what="value"):
 class Keystore:
     """An open keystore. `unlock` turns a passphrase into a usable role key."""
 
-    def __init__(self, data, path=None):
+    def __init__(self, data: dict[str, Any], path: str | None = None) -> None:
         self.path = path
         self.data = data
-        self._role_keys = {}       # role -> private key bytes, once unlocked
-        self._cache = {}           # name -> plaintext, so scrypt runs once
+        # role -> private key bytes, once unlocked.
+        self._role_keys: dict[str, bytes] = {}
+        # name -> plaintext, so scrypt runs once.
+        self._cache: dict[str, str] = {}
 
     # -- files
 
     @classmethod
-    def create(cls, path=None):
+    def create(cls, path: str | None = None) -> Keystore:
         return cls({"version": VERSION, "roles": {}, "secrets": {},
                     "history": []}, path)
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path: str) -> Keystore:
         try:
             with open(path) as fh:
                 data = json.load(fh)
@@ -237,7 +246,7 @@ class Keystore:
                 f"this frost understands version {VERSION}")
         return cls(data, path)
 
-    def save(self, path=None):
+    def save(self, path: Any = None) -> None:
         target = path or self.path
         if target is None:
             raise KeystoreError("no path to save the keystore to")
@@ -254,10 +263,10 @@ class Keystore:
     # -- roles
 
     @property
-    def roles(self):
+    def roles(self) -> list[str]:
         return sorted(self.data["roles"])
 
-    def add_role(self, role, passphrase):
+    def add_role(self, role: str, passphrase: str) -> bytes:
         if not ROLE_PATTERN.match(role):
             raise KeystoreError(
                 f"{role!r} is not a usable role name; use lower-case letters, "
@@ -286,7 +295,7 @@ class Keystore:
         self._role_keys[role] = private_bytes
         return private_bytes
 
-    def remove_role(self, role):
+    def remove_role(self, role: str) -> None:
         self._require_role(role)
         orphaned = [name for name, entry in self.data["secrets"].items()
                     if list(entry["wrapped"]) == [role]]
@@ -300,7 +309,7 @@ class Keystore:
         for entry in self.data["secrets"].values():
             entry["wrapped"].pop(role, None)
 
-    def unlock(self, role, passphrase):
+    def unlock(self, role: str, passphrase: str) -> bytes:
         """Recover a role's private key. Raises PermissionError if wrong."""
         record = self._require_role(role)
         passphrase_key = derive_key(passphrase, _unb64(record["salt"]))
@@ -309,21 +318,21 @@ class Keystore:
         self._role_keys[role] = private_bytes
         return private_bytes
 
-    def public_key(self, role):
+    def public_key(self, role: str) -> bytes:
         """A role's public key: enough to grant it a secret, not to read one."""
         return _unb64(self._require_role(role)["public"])
 
-    def is_unlocked(self, role):
+    def is_unlocked(self, role: str) -> bool:
         return role in self._role_keys
 
-    def _require_role(self, role):
+    def _require_role(self, role: str) -> dict[str, Any]:
         if role not in self.data["roles"]:
             known = ", ".join(self.roles) or "none"
             raise KeystoreError(
                 f"this keystore has no role {role!r} (it has: {known})")
         return self.data["roles"][role]
 
-    def _key_for(self, role):
+    def _key_for(self, role: str) -> bytes:
         if role not in self._role_keys:
             raise PermissionError(
                 f"the role {role!r} has not been unlocked; a passphrase is "
@@ -333,16 +342,16 @@ class Keystore:
     # -- secrets
 
     @property
-    def names(self):
+    def names(self) -> list[str]:
         return sorted(self.data["secrets"])
 
-    def roles_for(self, name):
+    def roles_for(self, name: str) -> list[str]:
         entry = self.data["secrets"].get(name)
         if entry is None:
             raise KeyError(name)
         return sorted(entry["wrapped"])
 
-    def may_read(self, name, role):
+    def may_read(self, name: str, role: str) -> bool:
         """Can `role` open `name`? Answerable without any passphrase.
 
         This is what lets a script be refused before it runs.
@@ -350,7 +359,7 @@ class Keystore:
         entry = self.data["secrets"].get(name)
         return entry is not None and role in entry["wrapped"]
 
-    def set_secret(self, name, value, roles):
+    def set_secret(self, name: str, value: str, roles: list[str]) -> None:
         """Store `value`, readable by `roles`.
 
         Needs no passphrase at all: a fresh data key is sealed to each role's
@@ -375,15 +384,15 @@ class Keystore:
         }
         self._cache.pop(name, None)
 
-    def _wrap(self, role, data_key, name):
+    def _wrap(self, role: str, data_key: bytes, name: str) -> dict[str, str]:
         return _wrap_to_public(self.public_key(role), data_key,
-                               f"{name}:{role}".encode("utf-8"))
+                               f"{name}:{role}".encode())
 
-    def _unwrap(self, role, blob, name):
+    def _unwrap(self, role: str, blob: dict[str, str], name: str) -> bytes:
         return _unwrap_with_private(self._key_for(role), blob,
-                                    f"{name}:{role}".encode("utf-8"))
+                                    f"{name}:{role}".encode())
 
-    def open_secret(self, name, role):
+    def open_secret(self, name: str, role: str | None) -> str:
         """The plaintext of `name`, if `role` may read it and is unlocked."""
         entry = self.data["secrets"].get(name)
         if entry is None:
@@ -410,7 +419,7 @@ class Keystore:
         self._cache[name] = plaintext
         return plaintext
 
-    def grant(self, name, role, from_role):
+    def grant(self, name: str, role: str, from_role: str) -> None:
         """Let `role` read `name`.
 
         `from_role` must be unlocked and able to read it: granting reseals
@@ -430,7 +439,7 @@ class Keystore:
         data_key = self._unwrap(from_role, entry["wrapped"][from_role], name)
         entry["wrapped"][role] = self._wrap(role, data_key, name)
 
-    def revoke(self, name, role, by=None):
+    def revoke(self, name: str, role: str, by: str | None = None) -> str | None:
         """Stop `role` reading `name`, and say what that does not achieve.
 
         Removing the wrapped key removes future access. It does not remove
@@ -458,7 +467,7 @@ class Keystore:
                 f"it, it still knows the value: change the credential where "
                 f"it lives, then `keystore rotate {name}`.")
 
-    def rotate(self, name, value, by):
+    def rotate(self, name: str, value: str, by: str) -> list[str]:
         """Replace the value of `name` under a fresh data key.
 
         Two things at once, deliberately. A new value, because the old one is
@@ -503,16 +512,16 @@ class Keystore:
     # recorded the reads performed through this CLI would be worse than
     # having none, because it would be believed exactly when it mattered.
 
-    def _note(self, action, **fields):
-        entry = {"action": action, "when": _now()}
+    def _note(self, action: str, **fields: str | list[str] | None) -> None:
+        entry: dict[str, Any] = {"action": action, "when": _now()}
         entry.update({k: v for k, v in fields.items() if v is not None})
         self.data.setdefault("history", []).append(entry)
 
     @property
-    def history(self):
+    def history(self) -> list[dict[str, str | list[Any]]]:
         return list(self.data.get("history", []))
 
-    def remove_secret(self, name, by=None):
+    def remove_secret(self, name: str, by: str | None = None) -> None:
         if name not in self.data["secrets"]:
             raise KeyError(name)
         roles = sorted(self.data["secrets"][name]["wrapped"])
@@ -522,6 +531,6 @@ class Keystore:
 
     # -- reporting, for `keystore list` and --explain
 
-    def inventory(self):
+    def inventory(self) -> list[tuple[str, list[Any]]]:
         """(name, roles) for every secret. No passphrase needed."""
         return [(name, self.roles_for(name)) for name in self.names]

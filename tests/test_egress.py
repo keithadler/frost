@@ -14,11 +14,10 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import egress
-from frostlang.audit import parse_policy, host_rules
-
-from helpers import REPO
+from frostlang.audit import host_rules, parse_policy
 
 
 def frost(*args, cwd=None, stdin=None, timeout=60):

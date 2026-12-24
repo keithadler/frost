@@ -15,12 +15,11 @@ import os
 import re
 
 import pytest
-
-from frostlang.parser import parse, ParseError
-from frostlang.lexer import LexError
-from frostlang.audit import parse_policy, PolicyError
-
 from helpers import REPO
+
+from frostlang.audit import PolicyError, parse_policy
+from frostlang.lexer import LexError
+from frostlang.parser import ParseError, parse
 
 DOCS = ["README.md", "LANGUAGE.md", "MODEL-SPEC.md"]
 
@@ -78,7 +77,7 @@ def test_every_documented_frost_snippet_parses(source):
     # own: the names it may call are its own plus what it imported, and the
     # imported file is not here. That is the same reason the module loader
     # parses without resolution and checks names once the closure is known.
-    resolve = not re.search(r"^\s*use\s+\"", source, re.M)
+    resolve = not re.search(r"^\s*use\s+\"", source, re.MULTILINE)
     try:
         parse(source, resolve=resolve)
     except (ParseError, LexError) as e:
@@ -105,7 +104,7 @@ def test_every_file_named_in_the_readme_layout_exists():
         readme = fh.read()
     layout = readme.split("## Layout", 1)[1].split("```")[1]
     for match in re.finditer(r"^\s*(\S+\.(?:py|md|html|js))\s{2,}", layout,
-                             re.M):
+                             re.MULTILINE):
         rel = match.group(1)
         candidates = [rel] + [os.path.join(d, rel) for d in
                               ("frostlang", "tools", "web", "tests")]
@@ -121,7 +120,7 @@ def test_the_documented_reserved_words_are_the_real_ones():
         text = fh.read()
     block = re.search(
         r"### Reserved words\n\nThese cannot appear inside a name:\n\n"
-        r"```text\n(.*?)\n```", text, re.S)
+        r"```text\n(.*?)\n```", text, re.DOTALL)
     assert block, "the reserved words section is missing"
     documented = set(block.group(1).split())
     assert documented == HARD_WORDS, (
@@ -143,10 +142,10 @@ def test_the_words_said_to_be_available_really_are():
 
 def test_every_usage_flag_is_a_real_flag():
     """The Usage block is what a reader copies; it must match the CLI."""
-    from frostlang.cli import main
-    import argparse
     import contextlib
     import io
+
+    from frostlang.cli import main
 
     with open(os.path.join(REPO, "README.md")) as fh:
         readme = fh.read()
@@ -154,9 +153,8 @@ def test_every_usage_flag_is_a_real_flag():
     documented = set(re.findall(r"--[a-z-]+", usage))
 
     help_text = io.StringIO()
-    with contextlib.redirect_stdout(help_text):
-        with contextlib.suppress(SystemExit):
-            main(["--help"])
+    with contextlib.redirect_stdout(help_text), contextlib.suppress(SystemExit):
+        main(["--help"])
     real = set(re.findall(r"--[a-z-]+", help_text.getvalue()))
 
     missing = documented - real

@@ -2,7 +2,7 @@
 
 ## Getting set up
 
-Python 3.10 or newer. The interpreter has no dependencies; the test suite and
+Python 3.11 or newer. The interpreter has no dependencies; the test suite and
 the page builders do.
 
 ```bash
@@ -46,7 +46,10 @@ disagree. Adding an expression form means adding it in both places.
 
 Roughly in order:
 
-1. `frostlang/ast.py`: a node.
+1. `frostlang/ast.py`: a node, as a dataclass deriving from `Node`. Its
+   fields are what `walk`, `children` and `blocks` follow, so anything that
+   asks a question of a whole tree sees it without being told. Use those
+   rather than writing another walker.
 2. `frostlang/parser.py`: the syntax. Adding to `HARD_WORDS` takes a word out
    of the name vocabulary forever, so prefer a form gated by `the`, which
    costs nothing.
@@ -70,9 +73,20 @@ Roughly in order:
     grammar to everything that fetches it. Every snippet in it is parsed by
     the test suite, so a form that does not work cannot be documented there.
 
+## Adding a flag
+
+The flag goes in `frostlang/options.py`; the man page and the completions are
+read off it. What it does goes in `frostlang/session.py`, as a function that
+takes the `Session` and returns an exit status to stop there or `None` to carry
+on. Then give it a place in `PHASES`. Where it goes is the decision that
+matters: that list is the order in which a script is inspected, refused and
+finally run.
+
 ## Before opening a pull request
 
 ```bash
+ruff check .
+mypy                          # strict, over frostlang/
 python -m pytest tests/ -q
 python tools/verify_chunks.py
 python tools/build_model_spec.py
@@ -86,7 +100,7 @@ python tools/build_site.py       # only to preview what Pages will publish
 git diff --exit-code          # generated files must be committed up to date
 ```
 
-CI runs all of that on Python 3.10 through 3.13, on Linux and macOS.
+CI runs all of that on Python 3.11 through 3.15, on Linux and macOS.
 
 ## Cutting a release
 

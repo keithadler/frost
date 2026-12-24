@@ -12,15 +12,19 @@ value, says so in its help.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import argparse
 import getpass
 import os
 import sys
+from typing import TextIO
 
 from .keystore import Keystore, KeystoreError
 
 
-def read_passphrase(role, confirm=False, stream=None):
+def read_passphrase(role: str, confirm: bool = False,
+                    stream: TextIO | None = None) -> str:
     """The passphrase for `role`, from the environment or a prompt."""
     from_env = os.environ.get("FROST_PASSPHRASE")
     if from_env is not None:
@@ -28,7 +32,7 @@ def read_passphrase(role, confirm=False, stream=None):
         # its own environment would be theatre.
         return from_env
 
-    def ask(prompt):
+    def ask(prompt: str) -> str:
         if stream is not None:              # piped input, and tests
             line = stream.readline()
             if not line:
@@ -47,7 +51,7 @@ def read_passphrase(role, confirm=False, stream=None):
     return first
 
 
-def read_value(name, stream=None):
+def read_value(name: str, stream: TextIO | None = None) -> str:
     """The value for a secret: from stdin when piped, otherwise prompted.
 
     Prompted rather than taken as an argument on purpose. An argument would
@@ -64,17 +68,17 @@ def read_value(name, stream=None):
         raise KeystoreError("no value given")
 
 
-def split_roles(text):
+def split_roles(text: str) -> list[str]:
     return [r.strip() for r in (text or "").split(",") if r.strip()]
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="frost keystore",
         description="Manage a frost keystore.")
     subs = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    def add(name, help_text):
+    def add(name: str, help_text: str) -> argparse.ArgumentParser:
         p = subs.add_parser(name, help=help_text, description=help_text)
         p.add_argument("file", metavar="KEYSTORE")
         return p
@@ -128,7 +132,9 @@ def build_parser():
     return parser
 
 
-def main(argv, out=None, passphrases=None, values=None):
+def main(argv: list[str], out: TextIO | None = None,
+         passphrases: TextIO | None = None,
+         values: TextIO | None = None) -> int:
     """Run a keystore subcommand. Returns an exit status.
 
     `passphrases` and `values` are streams, so this is testable without a
@@ -154,7 +160,8 @@ def main(argv, out=None, passphrases=None, values=None):
         return 2
 
 
-def run(opts, out, passphrases, values):
+def run(opts: argparse.Namespace, out: TextIO, passphrases: TextIO | None,
+        values: TextIO | None) -> int:
     command = opts.command
 
     if command == "init":
@@ -197,8 +204,8 @@ def run(opts, out, passphrases, values):
             out.write("no secrets yet\n")
             return 0
         width = max(len(n) for n in store.names)
-        for name, roles in store.inventory():
-            out.write(f"  {name.ljust(width)}  {', '.join(roles)}\n")
+        out.writelines(f"  {name.ljust(width)}  {', '.join(roles)}\n"
+                       for name, roles in store.inventory())
         return 0
 
     if command == "set":

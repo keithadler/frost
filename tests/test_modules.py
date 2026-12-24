@@ -16,14 +16,17 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO
 
 from frostlang import modules as M
-from frostlang.modules import ModuleError, Ceiling
-from frostlang.parser import parse, ParseError
-from frostlang.program_audit import (audit_program, check_all_ceilings,
-                                     describe_program, cross_file_taint)
-
-from helpers import REPO
+from frostlang.modules import Ceiling, ModuleError
+from frostlang.parser import ParseError, parse
+from frostlang.program_audit import (
+    audit_program,
+    check_all_ceilings,
+    cross_file_taint,
+    describe_program,
+)
 
 
 @pytest.fixture
@@ -428,7 +431,7 @@ def test_the_manifest_names_the_import_a_capability_arrived_through(workspace):
 
 def test_a_single_file_manifest_is_unchanged(workspace):
     """Adding modules must not change the output for scripts that have none."""
-    from frostlang.audit import describe, audit
+    from frostlang.audit import audit, describe
     workspace("entry.frost", 'run "git" with "status"\n')
     program = load(workspace)
     assert describe_program(program, audit_program(program)) == describe(

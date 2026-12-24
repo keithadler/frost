@@ -15,9 +15,6 @@ import json
 import pytest
 
 from frostlang import browser
-from frostlang.audit import audit
-from frostlang.parser import parse
-
 
 CLEAN = 'run "echo" with "hello"\nput it\n'
 REACHES = 'run "curl" with "https://api.example/x" within 30 seconds\n'
@@ -107,7 +104,7 @@ def test_repair_leaves_alone_what_it_cannot_be_sure_of():
 def test_the_repair_loop_is_the_command_line_one():
     """Imported, not reimplemented. A second copy of the repair rules would
     drift, which is the whole reason the page runs real Python."""
-    from frostlang import diagnostics, cli
+    from frostlang import cli, diagnostics
     assert cli.repair_until_stuck is diagnostics.repair_until_stuck
 
 

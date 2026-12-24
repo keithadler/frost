@@ -13,6 +13,8 @@ Guarantees, each covered by a test:
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import re
 
 from .lexer import tokenize
@@ -21,7 +23,7 @@ from .parser import parse
 INDENT = "    "
 
 # Lines that close a block, or continue one at the outer level.
-DEDENT_BEFORE = re.compile(r"^(end\b|else\b)", re.I)
+DEDENT_BEFORE = re.compile(r"^(end\b|else\b)", re.IGNORECASE)
 INDENT_AFTER = re.compile(
     r"^(if\b.*\bthen\s*$"
     r"|repeat\b"
@@ -30,10 +32,10 @@ INDENT_AFTER = re.compile(
     r"|else\s+if\b.*\bthen\s*$"
     r"|ensure\s*$"
     r"|(?:try\s+to\s+)?pipe\b(?!.*\bend\s+pipe\b))",
-    re.I)
+    re.IGNORECASE)
 
 
-def strip_comment(line):
+def strip_comment(line: str) -> tuple[str, str]:
     """Split a line into code and trailing comment, respecting strings."""
     out = []
     i = 0
@@ -64,7 +66,7 @@ def strip_comment(line):
 SPECIAL_ESCAPES = {"n", "t", "r", "0", '"', "\\"}
 
 
-def quote(value):
+def quote(value: str) -> str:
     r"""Re-emit a string literal, escaping only what has to be escaped.
 
     A regex like `\d+` must come back out as `\d+`, not `\\d+`. A backslash
@@ -99,7 +101,7 @@ def quote(value):
     return "".join(out)
 
 
-def normalise_spacing(code):
+def normalise_spacing(code: str) -> str:
     """One space between tokens; none inside a string; tidy commas."""
     if not code.strip():
         return ""
@@ -140,16 +142,14 @@ def normalise_spacing(code):
     for piece in pieces:
         if not out:
             out = piece
-        elif piece in (",", ")"):
-            out += piece
-        elif out.endswith("("):
+        elif piece in (",", ")") or out.endswith("("):
             out += piece
         else:
             out += " " + piece
     return out + trailer
 
 
-def format_source(text):
+def format_source(text: str) -> str:
     """Return the canonical layout of a script. Raises if it does not parse."""
     # Refuse to format something broken, but without resolving handler
     # names. Layout is a lexical question, and a file that imports cannot
@@ -162,7 +162,7 @@ def format_source(text):
         shebang = lines[0]
         lines = lines[1:]
 
-    out = []
+    out: list[str] = []
     depth = 0
     blank_run = 0
     continuing = False

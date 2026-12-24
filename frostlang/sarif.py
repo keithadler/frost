@@ -16,7 +16,14 @@ of those onto the vocabulary the tools expect.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .diagnostics import Diagnostic
+
 
 SCHEMA = ("https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/"
           "Schemas/sarif-schema-2.1.0.json")
@@ -36,14 +43,15 @@ LEVELS = {
 }
 
 
-def _level(severity):
+def _level(severity: str) -> str:
     return LEVELS.get(severity, "warning")
 
 
-def _rule(code, diagnostics):
+def _rule(code: str,
+          diagnostics: list[Diagnostic]) -> dict[str, Any]:
     """One rule entry, described by the first finding that used it."""
     first = next(d for d in diagnostics if d.code == code)
-    rule = {
+    rule: dict[str, Any] = {
         "id": code,
         "name": code.replace("-", " ").title().replace(" ", ""),
         "shortDescription": {"text": first.message},
@@ -54,8 +62,9 @@ def _rule(code, diagnostics):
     return rule
 
 
-def _location(path, diagnostic):
-    region = {"startLine": max(1, diagnostic.line or 1)}
+def _location(path: str,
+              diagnostic: Diagnostic) -> dict[str, Any]:
+    region: dict[str, Any] = {"startLine": max(1, diagnostic.line or 1)}
     if diagnostic.column:
         region["startColumn"] = diagnostic.column
     if diagnostic.source:
@@ -66,7 +75,8 @@ def _location(path, diagnostic):
     }}
 
 
-def _fixes(path, diagnostic):
+def _fixes(path: str,
+           diagnostic: Diagnostic) -> list[dict[str, Any]]:
     """A repair, as a whole-line replacement a tool can offer to apply.
 
     Only replacements are expressed. An insertion whose position frost is not
@@ -92,7 +102,8 @@ def _fixes(path, diagnostic):
     return out
 
 
-def report(path, diagnostics, version="0"):
+def report(path: str, diagnostics: list[Diagnostic],
+           version: str = "0") -> dict[str, Any]:
     """A SARIF log for one script."""
     codes = []
     for d in diagnostics:
@@ -101,7 +112,7 @@ def report(path, diagnostics, version="0"):
 
     results = []
     for d in diagnostics:
-        result = {
+        result: dict[str, Any] = {
             "ruleId": d.code,
             "level": _level(d.severity),
             "message": {"text": d.message
@@ -128,7 +139,9 @@ def report(path, diagnostics, version="0"):
     }
 
 
-def merge(logs):
+def merge(
+        logs: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Several SARIF logs as one, with a single run.
 
     Code scanning refuses more than one run per category in an upload, so a
@@ -137,7 +150,9 @@ def merge(logs):
     looked reasonable and was rejected outright, which is the sort of thing
     only running it tells you.
     """
-    results, rules, driver = [], {}, None
+    results: list[dict[str, Any]] = []
+    rules: dict[str, dict[str, Any]] = {}
+    driver: dict[str, Any] | None = None
     for log in logs:
         for run in log.get("runs", []):
             driver = driver or dict(run["tool"]["driver"])
@@ -153,7 +168,7 @@ def merge(logs):
             "runs": [{"tool": {"driver": driver}, "results": results}]}
 
 
-def merge_files(directory, out):
+def merge_files(directory: str, out: str) -> int:
     """Combine every .sarif in a directory into one file. Used by the Action."""
     import os
 
@@ -172,5 +187,5 @@ def merge_files(directory, out):
     return len(logs)
 
 
-def dump(path, diagnostics, version="0"):
+def dump(path: str, diagnostics: list[Diagnostic], version: str = "0") -> str:
     return json.dumps(report(path, diagnostics, version), indent=2) + "\n"

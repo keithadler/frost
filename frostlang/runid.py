@@ -41,8 +41,11 @@ this language exists to refuse, so the id is checked rather than assumed.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 import re
 import uuid
+from typing import Any
 
 ENV_NAME = "FROST_RUN_ID"
 MAX_LENGTH = 128
@@ -54,17 +57,17 @@ _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 
 
 class RunIdError(Exception):
-    def __init__(self, msg, hint=None):
+    def __init__(self, msg: str, hint: str | None = None) -> None:
         super().__init__(msg)
         self.msg = msg
         self.hint = hint
 
 
-def generate():
+def generate() -> str:
     return str(uuid.uuid4())
 
 
-def validate(value, where):
+def validate(value: str, where: str) -> str:
     """A supplied id, or a refusal naming where it came from."""
     if not value:
         raise RunIdError(f"the run id from {where} is empty")
@@ -82,7 +85,8 @@ def validate(value, where):
     return value
 
 
-def resolve(supplied=None, environ=None):
+def resolve(supplied: str | None = None,
+            environ: Any = None) -> tuple[str, str]:
     """The id for this run, and where it came from.
 
     Supplied first, then the environment, then a fresh one. An outside id wins

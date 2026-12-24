@@ -42,7 +42,59 @@ both were being recorded.
 No understatement was found across 500 seeds. That is a weaker claim than a
 proof and a much stronger one than a list of examples.
 
+### Changed
+
+**Python 3.11 is the floor.** 3.10 stopped receiving security fixes in October
+2026. This reaches further than `pip install`: a workflow using the GitHub
+Action on `ubuntu-22.04`, whose own Python is 3.10, now needs
+`actions/setup-python` before it, and the action says so rather than failing
+inside pip. CI covers 3.11 through 3.15.
+
+**The package is typed.** Every function is annotated, `mypy --strict` passes
+and runs in CI beside `ruff`, and `py.typed` ships in the wheel.
+
+**`main` is a list of steps.** It was one function of some 850 lines whose
+real content was an order: what may be asked of a script before anything can
+refuse it, and what has to agree before it runs. That order is now `PHASES` in
+`frostlang/session.py`. Flags are in `options.py` and output is in
+`console.py`. The audit had about ten walkers over the same tree, each with
+its own list of what to descend into; there is one now, in `ast.py`.
+
+**Third-party actions are pinned to commits**, with Dependabot to move them,
+and the play page runs on Pyodide 314.
+
 ### Fixed
+
+**An input to the GitHub Action could run code.** `scripts`, `policy` and
+`version` were pasted into the shell program before bash read it, so a value
+holding `$(...)` was executed. They arrive as environment variables now. One
+consequence: `scripts` is split and globbed but no longer brace-expanded, so
+write `a.frost b.frost` for `{a,b}.frost`.
+
+**`--explain` crashed on a computed exit status beside a literal one.** A
+script holding both `quit with status 3` and `quit with status (n + 1)` was a
+traceback. The computed one is listed as built at runtime, where it used to
+say `None`.
+
+**Asking whether a folder exists, under `--sandbox`, crashed** when the
+boundary did not cover it. It is a refusal with a line number, as reading a
+file there always was.
+
+**A refused run could be missing its ending in the event log.** With `--json`,
+or when a run could not be set up at all, `run.finish` was never written, and
+with `--events-format otel` the file was empty. Every log that opens now
+closes.
+
+**`--events -` closed standard error** when the run ended, so anything frost
+said afterwards, such as that a recording was saved, was itself a crash.
+
+**The advice after a refused count was unreadable.** It suggested `require at
+most <built-in method count of PolicyFinding object>`. It says the number, and
+for a shortfall it says to lower the minimum.
+
+**The scratchpad counted half characters.** `the length of "😀"` was 2 in the
+browser and 1 everywhere else.
+
 
 A review went looking for the places frost's own promises held for the
 inputs somebody thought of and not for the next one along. Each fix below is

@@ -5,17 +5,20 @@ line. Comments run from `--` or `#` to end of line.
 """
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
 class Token:
     kind: str      # STR NUM WORD OP NL EOF
-    value: object
+    value: Any             # text, except NUM, which is a number
     line: int
     col: int
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"{self.kind}({self.value!r})@{self.line}"
 
 
@@ -23,13 +26,13 @@ OPERATORS = ["&&", "&", "(", ")", ",", "+", "-", "*", "/", "^"]
 
 
 class LexError(Exception):
-    def __init__(self, msg, line):
+    def __init__(self, msg: str, line: int) -> None:
         super().__init__(msg)
         self.msg = msg
         self.line = line
 
 
-def tokenize(src):
+def tokenize(src: str) -> list[Token]:
     tokens = []
     lineno = 1
     i = 0
@@ -116,7 +119,7 @@ def tokenize(src):
         # Word. Identifiers may contain letters, digits, underscore.
         if c.isalpha() or c == "_":
             start = i
-            while i < n and (src[i].isalnum() or src[i] in "_"):
+            while i < n and (src[i].isalnum() or src[i] == "_"):
                 i += 1
             tokens.append(Token("WORD", src[start:i].lower(), lineno, start))
             continue

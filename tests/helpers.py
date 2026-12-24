@@ -12,9 +12,9 @@ import textwrap
 
 import pytest
 
-from frostlang.parser import parse
-from frostlang.interp import Interpreter, FrostError
 from frostlang.audit import audit, find_dangers
+from frostlang.interp import FrostError, Interpreter
+from frostlang.parser import parse
 from frostlang.repl import Repl
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

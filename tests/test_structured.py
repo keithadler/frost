@@ -17,14 +17,13 @@ import subprocess
 import sys
 
 import pytest
+from helpers import REPO, run_failing
+from helpers import out as run_source
 
 from frostlang import structured as S
+from frostlang.audit import audit, describe, summarise
+from frostlang.parser import ParseError, parse
 from frostlang.sealed import Sealed, is_sealed
-from frostlang.parser import parse, ParseError
-from frostlang.audit import audit, summarise, describe
-
-from helpers import REPO, out as run_source, run_failing
-
 
 PAYLOAD = json.dumps({
     "status": "green",
@@ -352,7 +351,7 @@ def test_a_wait_built_at_runtime_is_reported_as_unknowable():
 
 
 def test_a_policy_can_bound_the_waiting():
-    from frostlang.audit import parse_policy, check
+    from frostlang.audit import check, parse_policy
     caps = audit(parse("wait 30 seconds\nwait 40 seconds\n"))
     findings = check(caps, parse_policy("require at most 1 wait\n"))
     assert findings, "a policy could not constrain how much a script sleeps"
@@ -363,6 +362,7 @@ def test_the_merge_covers_every_capability_field():
     and the closure audit drops is a manifest that lies by omission, and the
     hand-written field list this replaced did exactly that to `waits`."""
     import dataclasses
+
     from frostlang.audit import Capabilities
     from frostlang.program_audit import merge
 

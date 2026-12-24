@@ -1,7 +1,6 @@
 """Chunk expressions - the feature that carries the language."""
 
-from helpers import out, run
-
+from helpers import out
 
 CHUNKY = 'put "alpha beta gamma delta" into s\n'
 

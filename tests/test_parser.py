@@ -4,11 +4,10 @@ loop control."""
 import textwrap
 
 import pytest
-
-from frostlang.parser import parse, ParseError
-from frostlang.interp import FrostError
-
 from helpers import out, run
+
+from frostlang.interp import FrostError
+from frostlang.parser import ParseError, parse
 
 
 def test_multiword_variable():
