@@ -11,7 +11,7 @@
 # the wheel and not from the source tree:
 #
 #   python -m build --outdir dist
-#   docker build --build-arg FROST_VERSION=0.11.0 -t frost .
+#   docker build --build-arg FROST_VERSION=0.12.0 -t frost .
 FROM python:3.14-slim
 
 # From the wheel this release already built and published, copied into the

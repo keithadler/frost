@@ -7,7 +7,24 @@ The format is loosely [Keep a Changelog](https://keepachangelog.com/), and
 frost follows [semantic versioning](https://semver.org/): before 1.0, a minor
 bump may change the language.
 
-## Unreleased
+## 0.12.0 - 2026-12-24
+
+**Upgrade if you rely on an approval or on `--sandbox`.** In 0.11.0 and earlier
+an approved program could be pointed at new files without anybody being told,
+and the sandbox did not limit what programs read. Both are fixed here. So is a
+crash that 0.11.0 introduced.
+
+A minor bump rather than a patch, because some things that worked will stop:
+
+- An approval of a script that hands a program a path outside its folder, or
+  code such as `sh -c`, has to be recorded again.
+- A sandbox policy that names folders to read now holds programs to them, and
+  one with no `sandbox may read` line lets them read only the system's files.
+  `sandbox may read "*"` is the old behaviour.
+- Where a machine cannot limit reads, such as some containers, `--sandbox`
+  refuses to run unless the policy says `sandbox may read "*"`.
+- `--explain` calls a script dangerous when it hands credentials to a program
+  that reaches the network, and then exits 1.
 
 ### Security
 
