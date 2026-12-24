@@ -25,7 +25,7 @@ contract instead of trusted as a guess.
 | **`--policy`** | Business rules checked against the tree. Not just *may it use curl*, but how many times, for how long, and whether it cleans up after itself. And every rule explains itself when it fires. Violations exit 3 and the script never starts. |
 | **Sealed secrets** | A value from the role-gated keystore cannot be printed by accident. The seal survives concatenation, comparison is constant-time, and `--explain` names every place a secret is released to a program. |
 | **Modules** | An import declares a capability ceiling, so reading the entry file gives a sound upper bound on the whole program. A shared module that later grows a network call breaks the build at the import site rather than quietly widening someone's manifest. |
-| **`--sandbox`** | The kernel holds the boundary while the script runs, so a path the analyser *could not* resolve is confined anyway. Fails closed: where the boundary cannot be enforced, frost refuses to run rather than warning and continuing. |
+| **`--sandbox`** | The kernel holds the boundary while the script runs, so a path the analyser *could not* resolve is confined anyway, whether it is reading a file or writing one. Fails closed: where the boundary cannot be enforced, frost refuses to run rather than warning and continuing. |
 | **`the run id`** | One identity per execution, supplied by the pipeline or generated. It reaches the recording, the trace and every child process, so a log line three layers down joins back to the run that caused it. Also an idempotency key, and a scratch path that cannot collide. |
 | **`--record` / `--replay`** | Snapshot testing for shell scripts. A recording is a fixture you can commit; replay spawns no process, writes no file, and reports a divergence rather than a stack trace. Secret values are never written down. |
 | **Records and JSON** | `the "name" of the "user" of report`: API responses without a second language in the file. Shelling out to `jq` handed the auditor a string it could not see into; a record is part of the tree. |
@@ -705,7 +705,7 @@ real path. So the boundary is declared once and held at runtime:
 
 ```policy
 sandbox may run "git", "make"
-sandbox may read "*"
+sandbox may read "src/*", "Makefile", ".git/*", "~/.gitconfig"
 sandbox may write "build/*"
 ```
 
@@ -715,7 +715,11 @@ frost --policy prod.policy --sandbox deploy.frost
 
 ```text
 sh: /tmp/anywhere-else.txt: Operation not permitted
+tar: /Users/me/.ssh: Couldn't visit directory: Operation not permitted
 ```
+
+A program may read what the policy names, what it may write, and the system's
+own files. Your home folder is not among them.
 
 Child processes are confined by the operating system, `sandbox-exec` on
 macOS, `bubblewrap` on Linux, so a path the analyser could not resolve is
@@ -730,8 +734,8 @@ is declared but cannot be enforced here, **frost refuses to run** rather than
 warning and continuing, including when the backend is present but a live
 self-test shows it not actually confining.
 
-That self-test runs two controls, not one. A forbidden write must be refused
-*and* a permitted write must succeed. Checking only the first is the trap the
+That self-test runs two controls, not one. A forbidden read or write must be
+refused *and* a permitted one must succeed. Checking only the first is the trap the
 feature is most likely to ship with: a sandbox that fails to start blocks the
 forbidden write too, so every "is it blocked?" assertion passes and the thing
 reports itself healthy while confining nothing. Both backends were caught by

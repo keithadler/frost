@@ -2441,7 +2441,7 @@ nothing about what writing *is* permitted:
 
 ```policy
 sandbox may run "git", "make"
-sandbox may read "*"
+sandbox may read "src/*", "Makefile", ".git/*", "~/.gitconfig"
 sandbox may write "build/*", "/tmp/frost-*"
 sandbox may reach the network
 ```
@@ -2453,12 +2453,38 @@ frost --policy prod.policy --sandbox deploy.frost
 A path the analyser could not resolve is still confined, because the
 confinement never needed it resolved.
 
+##### What a program may read
+
+What the policy names, what it may write, and **the system's own files**: a
+program that cannot read its own libraries does not start. Nothing else. A
+home folder, and the keys in it, are out of reach unless a line names them, so
+`tar` handed `~/.ssh` finds nothing there to archive.
+
+A name covers what is inside it, `src` and `src/*` alike, and a pattern such
+as `src/*.txt` covers the files that match and not the ones beside them. `~`
+is the home folder of whoever runs the script. A link gets a program no
+further than what it points at.
+
+A policy with **no `sandbox may read` line allows no reads** beyond those,
+which is how frost has always treated its own. `sandbox may read "*"` lifts
+the limit, for a job that has nothing to hide from the programs it runs.
+
+The system's own files are `/usr`, `/bin`, `/sbin`, `/opt`, `/etc`, `/dev` and
+`/nix`, with `/System`, `/Library` and `/Applications` on macOS and `/lib*`
+and `/sys` on Linux. A project kept inside one of those is readable. The
+program files a `sandbox may run` line names are readable too, wherever they
+are installed; if one needs the rest of its folder, name that as well.
+
+When a program fails under a boundary like this, the hint says the sandbox may
+be why. The commonest cause is a settings file in the home folder, which
+`git` on macOS will not start without: `sandbox may read "~/.gitconfig"`.
+
 ##### Two enforcers, and the difference is real
 
 **Child processes are confined by the operating system**: `sandbox-exec` on
 macOS, `bubblewrap` on Linux. Once a program runs inside one, frost is not in
-the loop: the kernel refuses the write. That holds even if the program is
-hostile, even if frost has a bug.
+the loop: the kernel refuses the read or the write. That holds even if the
+program is hostile, even if frost has a bug.
 
 **frost's own file operations are confined by frost.** `put X into file
 (path)` never becomes a child process, so the check is a check in the
@@ -2483,9 +2509,19 @@ because somebody relies on it.
 
 **Platforms with no backend.** If a boundary is declared and cannot be
 enforced here, frost refuses to run. It does not warn and continue. Before
-each run it also executes a real confined command that tries to write outside
-its boundary, and refuses if that write succeeds: present is not the same as
-working.
+each run it also executes a real confined command that tries to read and write
+outside its boundary, and refuses if either succeeds: present is not the same
+as working. Limiting reads needs more of Linux than limiting writes does, and
+some containers do not allow it. There, a policy has to say
+`sandbox may read "*"` before frost will run it.
+
+**That a file exists.** On macOS a program can still learn whether a file is
+there and how large it is, and the names in the folder it starts in. It cannot
+open them. On Linux it sees none of that.
+
+**What another process does when asked.** The boundary holds a program and
+everything it starts. A service that was already running, such as a keychain
+or a container daemon, is outside it, and answers whoever may talk to it.
 
 **Anything a permitted program then does.** A sandbox that may run `git` may
 run every `git` subcommand. Confinement bounds the blast radius; it does not

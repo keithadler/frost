@@ -18,10 +18,10 @@ load-bearing.
 
 **The kernel holds it.** With `--sandbox`, a child process is confined by
 `sandbox-exec` on macOS or `bubblewrap` on Linux. Once a program is running
-inside one of those, frost is not in the loop: the write is refused even if
-the program is malicious and even if frost has a bug. This is the strongest
-thing here and the narrowest: it bounds child processes, all-or-nothing on the
-network, and nothing else.
+inside one of those, frost is not in the loop: the read or the write is refused
+even if the program is malicious and even if frost has a bug. This is the
+strongest thing here and the narrowest: it bounds child processes,
+all-or-nothing on the network, and nothing else.
 
 **frost holds it.** A policy refusal, an import ceiling, an approval, a role's
 access to a secret, and frost's own file operations are enforced by the

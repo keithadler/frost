@@ -920,8 +920,9 @@ class Interpreter:
         if node.checked and code != 0:
             raise FrostError(
                 f"{program!r} failed with status {code}", node.line,
-                hint="if this failure is expected, write 'try to run ...' "
-                     "and check 'the result'")
+                hint=self.failure_hint(
+                    "if this failure is expected, write 'try to run ...' "
+                    "and check 'the result'"))
 
     def confine(self, argv: list[str], line: int,
                 folder: str | None = None) -> list[str]:
@@ -933,6 +934,19 @@ class Interpreter:
             return self.sandbox.wrap(argv, folder)
         except SandboxError as e:
             raise FrostError(e.msg, line, hint=e.hint)
+
+    def failure_hint(self, usual: str) -> str:
+        """The hint for a failed command, which the sandbox may have caused.
+
+        A program kept from a file says so in its own words, or says nothing.
+        Whoever wrote the policy needs to hear that the policy is a suspect.
+        """
+        if self.sandbox is None or not self.sandbox.boundary.limits_reads:
+            return usual
+        named = ", ".join(f'"{p}"' for p in self.sandbox.boundary.reads)
+        return (f"the sandbox may be why: programs can read "
+                f"{named or 'nothing'} besides the system's own files, and a "
+                f"`sandbox may read` line allows more. Otherwise, {usual}")
 
     def remember_secret(self, name: str, plaintext: str) -> None:
         """Note a plaintext so it can be scrubbed out of what a child prints.
@@ -1194,8 +1208,9 @@ class Interpreter:
             raise FrostError(
                 f"{program!r} failed with status {proc.returncode}",
                 node.line,
-                hint="if this failure is expected, write 'try to run ...' "
-                     "and check 'the result'")
+                hint=self.failure_hint(
+                    "if this failure is expected, write 'try to run ...' "
+                    "and check 'the result'"))
 
     def exec_Pipe(self, node: A.Pipe) -> None:
         # Resolved before the stages, because confining one needs to know
@@ -1316,7 +1331,8 @@ class Interpreter:
             raise FrostError(
                 f"stage {name!r} of the pipe failed with status {code}",
                 line,
-                hint="if this failure is expected, write 'try to pipe'")
+                hint=self.failure_hint(
+                    "if this failure is expected, write 'try to pipe'"))
 
     def exec_If(self, node: A.If) -> None:
         if truthy(self.eval(node.cond)):

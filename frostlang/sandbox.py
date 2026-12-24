@@ -22,14 +22,27 @@ confinement does not depend on having resolved it.
 
 **Child processes are confined by the operating system.** On macOS through
 `sandbox-exec`, on Linux through `bubblewrap`. Once a program is running
-inside one of those, frost is not in the loop: the kernel refuses the write.
-That holds even if the program is malicious, even if frost has a bug.
+inside one of those, frost is not in the loop: the kernel refuses the read or
+the write. That holds even if the program is malicious, even if frost has a
+bug.
 
 **frost's own file operations are confined by frost.** `put X into file
 (path)` happens in this process, so the check is a check in the interpreter.
 It is enforced by the same code that is being trusted to run the script at
 all: which is a weaker claim, and this module says so rather than blurring
 the two.
+
+## What a program may read
+
+What the boundary names, what it may write, and the system's own files: the
+programs, libraries and settings that `SYSTEM_READS` lists, because a program
+that cannot read its own interpreter does not start. Nothing else, so a home
+folder and the keys in it are out of reach unless somebody named them. `sandbox
+may read "*"` is how a policy says it does not want this limit.
+
+On macOS a program can still learn that a file exists and how large it is, and
+the names in the folder it starts in. Looking a path up is part of opening the
+ones it is allowed. On Linux it sees none of that.
 
 ## What this cannot do
 
@@ -54,6 +67,10 @@ enforced here, frost refuses to run. It does not warn and continue. The whole
 value is that the guarantee is unconditional, and a guarantee with a
 platform-shaped hole in it is a guarantee nobody can reason about.
 
+**What another process does when asked.** The boundary holds a program and
+everything it starts. A service that was already running, a keychain, a
+container daemon, is outside it, and answers whoever may talk to it.
+
 **Anything a permitted program then does.** A sandbox that may run `git` may
 run every `git` subcommand. Confinement bounds the blast radius; it does not
 read intent.
@@ -62,8 +79,10 @@ read intent.
 
 from __future__ import annotations
 
+import atexit
 import fnmatch
 import functools
+import glob
 import os
 import platform
 import shutil
@@ -74,6 +93,26 @@ from typing import Any
 BACKEND_NONE = "none"
 BACKEND_MACOS = "sandbox-exec"
 BACKEND_LINUX = "bubblewrap"
+
+# The system's own files, which every program may read. Folders that belong to
+# the machine rather than to anybody using it; no home folder, no temporary
+# folder, and nothing under /var but the few entries programs look for by name.
+SYSTEM_READS = {
+    BACKEND_MACOS: (
+        "/usr", "/bin", "/sbin", "/System", "/Library", "/Applications",
+        "/opt", "/nix", "/dev", "/private/etc", "/private/var/select",
+        "/private/var/db/dyld", "/private/var/db/timezone",
+        "/private/var/db/xcode_select_link",
+        "/private/var/run/resolv.conf"),
+    BACKEND_LINUX: (
+        "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+        "/etc", "/opt", "/nix", "/gnu", "/sys", "/home/linuxbrew/.linuxbrew",
+        "/run/current-system", "/run/systemd/resolve"),
+}
+
+# Linux hands each matching file to bwrap by name, so there is a point where a
+# pattern is really a folder.
+MOST_MATCHES = 1000
 
 
 class SandboxError(Exception):
@@ -102,6 +141,11 @@ class Boundary:
         self.network = False
         self.declared = False        # was a `sandbox may ...` rule seen?
 
+    @property
+    def limits_reads(self) -> bool:
+        """Whether anything is out of reach. `"*"` says nothing should be."""
+        return not any(_is_everything(p) for p in self.reads)
+
     def allows_program(self, name: str) -> bool:
         return name is not None and _matches(name, self.programs)
 
@@ -129,6 +173,12 @@ def _matches(path: str | None, patterns: list[str]) -> bool:
     if path is None:
         return False
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+def _is_everything(pattern: str) -> bool:
+    """`"*"`, with or without a slash before it."""
+    bare = pattern.lstrip("/")
+    return bool(bare) and not bare.strip("*")
 
 
 # ------------------------------------------------------------- the backend
@@ -188,15 +238,28 @@ def network_isolation_works(backend: Any = None) -> bool:
     return done.returncode == 0
 
 
+@functools.cache
+def read_limits_work(backend: Any = None) -> bool:
+    """Whether a program can be kept from reading a file here.
+
+    On Linux that takes more than keeping it from writing one: a new process
+    namespace, and a /proc mounted for it. Some containers allow the first
+    kind of confinement and refuse this one.
+    """
+    return self_test(backend)[0]
+
+
 # ------------------------------------------------------- macOS: sandbox-exec
 
-def macos_profile(boundary: Boundary, root: str) -> str:
+def macos_profile(boundary: Boundary, root: str,
+                  folder: str | None = None) -> str:
     """A sandbox profile in SBPL.
 
-    Reads are allowed broadly and writes are not: a script that cannot read
-    its own interpreter, libraries or locale data does not start, and the
-    interesting boundary is what it can change. Writes, deletes and network
-    are denied unless the boundary named them.
+    Reads, writes, deletes and network are denied unless the boundary named
+    them, except that a program which cannot read its own interpreter,
+    libraries or locale data does not start, so SYSTEM_READS stay readable.
+    The kernel matches the file a path leads to, so a link into a home folder
+    gets a program no further than the path itself would.
     """
     lines = [
         "(version 1)",
@@ -205,6 +268,30 @@ def macos_profile(boundary: Boundary, root: str) -> str:
         "(deny file-write*)",
         "(deny network*)",
     ]
+
+    if boundary.limits_reads:
+        lines.append("(deny file-read*)")
+        # Looking a path up, without which no path can be opened.
+        lines.append("(allow file-read-metadata)")
+        lines.append('(allow file-read* (literal "/"))')
+        for system in SYSTEM_READS[BACKEND_MACOS]:
+            lines.append(f'(allow file-read* (subpath "{system}"))')
+        # Every other file on the machine, by its longer name.
+        lines.append('(deny file-read* (subpath "/System/Volumes/Data"))')
+        # Where Apple's git, make and python3 remember which toolchain they
+        # stand for. Unreadable, each of them complains before it works.
+        lines.append('(allow file-read* (regex '
+                     '#"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))')
+        # The folder it starts in, for the names there and nothing inside:
+        # asking where it is means opening it, and a shell asks first thing.
+        lines.append(f'(allow file-read* (literal '
+                     f'"{os.path.realpath(folder or root)}"))')
+        for path in _program_files(boundary):
+            lines.append(f'(allow file-read* (literal "{path}"))')
+        for pattern in boundary.reads:
+            lines.append(f"(allow file-read* {_sbpl_tree(pattern, root)})")
+        for pattern in boundary.writes + boundary.deletes:
+            lines.append(f"(allow file-read* {_sbpl_target(pattern, root)})")
 
     # A process needs somewhere to put its own temporary files, or ordinary
     # programs fail in ways that look like frost is broken.
@@ -236,6 +323,31 @@ def _sbpl_target(pattern: str, root: str) -> str:
     return f'(literal "{absolute}")'
 
 
+def _sbpl_tree(pattern: str, root: str) -> str:
+    """The same for something to read, which covers what is inside it."""
+    absolute = _anchor(pattern, root)
+    absolute = absolute.removesuffix("/*")
+    if any(ch in absolute for ch in "*?["):
+        return f'(regex #"^{_glob_to_regex(absolute)}(/.*)?$")'
+    return f'(subpath "{absolute}")'
+
+
+def _program_files(boundary: Boundary) -> list[str]:
+    """Where the programs a boundary names are installed.
+
+    One in a home folder has to be readable to be started. Only the file: if
+    it needs more of the folder it lives in, the policy has to say so.
+    """
+    found: dict[str, None] = {}
+    for name in boundary.programs:
+        path = shutil.which(name)
+        if path:
+            found[os.path.abspath(path)] = None
+            found[os.path.realpath(path)] = None
+    return list(found)
+
+
+@functools.cache
 def _anchor(pattern: str, root: str) -> str:
     """A boundary pattern as one absolute, symlink-free path.
 
@@ -244,7 +356,12 @@ def _anchor(pattern: str, root: str) -> str:
     boundary written as `/tmp/build/*` produced a rule that could never match
     anything, and every write the boundary *allowed* was denied. The sandbox
     looked strict. It was broken.
+
+    Resolved once and remembered. A program that may write in a folder could
+    replace something in it with a link to a key, and resolving the pattern
+    again for the next command would follow the link and allow the key.
     """
+    pattern = os.path.expanduser(pattern)
     absolute = pattern if os.path.isabs(pattern) else os.path.join(root,
                                                                    pattern)
     return os.path.realpath(absolute)
@@ -277,21 +394,81 @@ def bubblewrap_argv(boundary: Boundary, root: str,
     the parent's working directory, so without it a command writing to a
     relative path writes somewhere else entirely, the boundary looked
     airtight while the allowed write silently failed.
+
+    A boundary that limits reads starts from an empty filesystem instead, and
+    adds what may be read. What is not there cannot be opened, by any name.
     """
     # No `--tmpfs /tmp`. Giving the child a private /tmp is tempting, but it
     # masks whatever is really there: including, on a build machine, the
     # directory the script itself is running in. The read-only bind of / is
     # stricter anyway: /tmp is writable only if the boundary names it.
-    argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-    argv += ["--chdir", folder or root]
+    start = folder or root
+    argv = ["bwrap"]
+    if boundary.limits_reads:
+        start = os.path.realpath(start)
+        # Another process's root is a way back to the real filesystem, so the
+        # child sees no process but its own.
+        argv += ["--unshare-pid"]
+        for path in _readable_paths(boundary, root):
+            argv += ["--ro-bind", path, path]
+    else:
+        argv += ["--ro-bind", "/", "/"]
+    argv += ["--dev", "/dev", "--proc", "/proc"]
     for pattern in boundary.writes + boundary.deletes:
         base = _writable_root(pattern, root)
-        if base and os.path.exists(base):
+        if base and _is_itself(base):
             argv += ["--bind", base, base]
+    if boundary.limits_reads:
+        # A folder to start in, which may hold nothing that can be read, and
+        # then no writing to the empty filesystem all this was added to: a
+        # write that vanishes afterwards is worse than one that is refused.
+        argv += ["--dir", start, "--remount-ro", "/"]
+    argv += ["--chdir", start]
     if not boundary.network:
         argv.append("--unshare-net")
     argv.append("--die-with-parent")
     return argv
+
+
+def _is_itself(path: str) -> bool:
+    """Whether a path exists and still leads where it did when resolved."""
+    return os.path.exists(path) and os.path.realpath(path) == path
+
+
+def _readable_paths(boundary: Boundary, root: str) -> list[str]:
+    """Everything that exists and may be read, outermost first.
+
+    A pattern is matched here and now, against files, because bwrap binds
+    paths and knows no patterns. Binding the folder a pattern starts in would
+    let `~/*.txt` stand for the whole home folder. A match that is a link is
+    left out unless what it leads to is allowed as well.
+    """
+    found = {p for p in SYSTEM_READS[BACKEND_LINUX] if os.path.exists(p)}
+    found.update(_program_files(boundary))
+    for pattern in boundary.reads:
+        absolute = _anchor(pattern, root)
+        if absolute.endswith("/*"):
+            absolute = absolute[:-2] or "/"
+        if not any(ch in absolute for ch in "*?["):
+            matches = [absolute]
+        else:
+            matches = glob.glob(absolute, include_hidden=True)
+        if len(matches) > MOST_MATCHES:
+            raise SandboxError(
+                f"the boundary's {pattern!r} matches {len(matches)} files, "
+                f"too many to allow one at a time",
+                hint="name the folder they are in instead")
+        found.update(m for m in matches if _is_itself(m))
+    # What is inside something already listed comes with it. Saying it twice
+    # is not only untidy: bwrap will not mount over /bin/sh, which is a link.
+    listed: dict[str, None] = {}
+    for path in sorted(found, key=lambda p: (p.count("/"), p)):
+        inside = path
+        while inside not in listed and inside != "/":
+            inside = os.path.dirname(inside)
+        if inside not in listed:
+            listed[path] = None
+    return list(listed)
 
 
 def _writable_root(pattern: str, root: str) -> str | None:
@@ -309,10 +486,7 @@ class Sandbox:
 
     def __init__(self, boundary: Boundary, root: str,
                  backend: str | None = None) -> None:
-        self.boundary = boundary
-        self.root = os.path.realpath(root)
-        self.backend = backend or require_backend()
-        self._profile_path: str | None = None
+        self.hold(boundary, root, backend or require_backend())
 
         if not boundary.network and not network_isolation_works(self.backend):
             raise SandboxError(
@@ -326,10 +500,31 @@ class Sandbox:
                      "permitted, frost will not hold part of a boundary and "
                      "call it the boundary.")
 
+        if boundary.limits_reads and not read_limits_work(self.backend):
+            raise SandboxError(
+                "this machine will not let frost limit what programs read",
+                hint="bubblewrap has to give each program its own process "
+                     "namespace and /proc, and here that is refused, which "
+                     "is usual inside a container. Run somewhere it is "
+                     "permitted, or say `sandbox may read \"*\"` if programs "
+                     "may read everything this user can.")
+
+        for pattern in boundary.reads + boundary.writes + boundary.deletes:
+            _anchor(pattern, self.root)      # before anything can move it
+
+    def hold(self, boundary: Boundary, root: str, backend: str) -> None:
+        self.boundary = boundary
+        self.root = os.path.realpath(root)
+        self.backend = backend
+        # One for each folder a command has started in.
+        self._profiles: dict[str | None, str] = {}
+        atexit.register(self.close)
+
     def close(self) -> None:
-        if self._profile_path and os.path.exists(self._profile_path):
-            os.unlink(self._profile_path)
-            self._profile_path = None
+        for path in self._profiles.values():
+            if os.path.exists(path):
+                os.unlink(path)
+        self._profiles.clear()
 
     # -- children
 
@@ -347,12 +542,12 @@ class Sandbox:
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
         if self.backend == BACKEND_MACOS:
-            if self._profile_path is None:
+            if folder not in self._profiles:
                 handle, path = tempfile.mkstemp(suffix=".sb", prefix="frost-")
                 with os.fdopen(handle, "w") as fh:
-                    fh.write(macos_profile(self.boundary, self.root))
-                self._profile_path = path
-            return ["sandbox-exec", "-f", self._profile_path] + list(argv)
+                    fh.write(macos_profile(self.boundary, self.root, folder))
+                self._profiles[folder] = path
+            return ["sandbox-exec", "-f", self._profiles[folder], *argv]
 
         if self.backend == BACKEND_LINUX:
             return bubblewrap_argv(self.boundary, self.root,
@@ -368,31 +563,46 @@ class Sandbox:
     # it, and leaving that unguarded would be a hole exactly where the static
     # analyser already admitted it could not see.
 
+    # Both sides are resolved first, exactly as the kernel would. Compared as
+    # written, `build/../../key.txt` matched `/work/build/*` and was read, and
+    # `build/notes.txt` did not match `build/*` and was refused.
+
+    def _allows(self, path: str, patterns: list[str]) -> bool:
+        return any(_is_everything(p)
+                   or fnmatch.fnmatchcase(path, _anchor(p, self.root))
+                   for p in patterns)
+
     def check_read(self, path: str, line: int | None) -> None:
-        if not self.boundary.allows_read(path):
+        if not self._allows(os.path.realpath(path), self.boundary.reads):
             raise SandboxError(
                 f"the sandbox does not allow reading {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
     def check_write(self, path: str, line: int | None) -> None:
-        if not self.boundary.allows_write(path):
+        if not self._allows(os.path.realpath(path), self.boundary.writes):
             raise SandboxError(
                 f"the sandbox does not allow writing {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
     def check_delete(self, path: str, line: int | None) -> None:
-        if not self.boundary.allows_delete(path):
+        # The folder is resolved and the name is not: deleting a link removes
+        # the link, wherever it leads.
+        folder, name = os.path.split(path)
+        if not self._allows(os.path.join(os.path.realpath(folder), name),
+                            self.boundary.deletes):
             raise SandboxError(
                 f"the sandbox does not allow deleting {path!r}",
                 hint=f"the boundary allows: {self.boundary.describe()}")
 
 
-def self_test(backend: Any = None) -> tuple[bool, str]:
+def self_test(backend: Any = None,
+              limit_reads: bool = True) -> tuple[bool, str]:
     """Prove the backend actually confines, right now, on this machine.
 
     Two controls, because one is worthless. A **negative** control, a write
     outside the boundary must be refused, and a **positive** control, a
-    write inside it must succeed.
+    write inside it must succeed. The same pair again for reading, unless the
+    boundary being tested for does not limit it.
 
     The negative control alone cannot tell confinement from collapse. A
     sandbox that fails to start blocks the forbidden write too, and then
@@ -412,7 +622,8 @@ def self_test(backend: Any = None) -> tuple[bool, str]:
         boundary = Boundary()
         boundary.declared = True
         boundary.programs = ["sh", "/bin/sh"]
-        boundary.reads = ["*"]
+        boundary.reads = ([os.path.join(scratch, "readable.txt")]
+                          if limit_reads else ["*"])
         boundary.writes = [os.path.join(scratch, "allowed", "*")]
         # The namespace is a separate question with its own probe. Asking for
         # it here would let a loopback failure masquerade as a verdict about
@@ -421,12 +632,19 @@ def self_test(backend: Any = None) -> tuple[bool, str]:
         os.makedirs(os.path.join(scratch, "allowed"), exist_ok=True)
         forbidden = os.path.join(scratch, "forbidden.txt")
         permitted = os.path.join(scratch, "allowed", "ok.txt")
+        for name in ("readable", "unreadable"):
+            with open(os.path.join(scratch, name + ".txt"), "w") as fh:
+                fh.write(name + "\n")
 
         try:
-            sandbox = Sandbox(boundary, scratch, backend)
+            # Not `Sandbox(...)`, which asks this very question first.
+            sandbox = Sandbox.__new__(Sandbox)
+            sandbox.hold(boundary, scratch, backend)
             argv = sandbox.wrap(
                 ["/bin/sh", "-c", f"echo x > {forbidden} 2>/dev/null; "
-                                  f"echo y > {permitted} 2>/dev/null"],
+                                  f"echo y > {permitted} 2>/dev/null; "
+                                  f"cat {scratch}/readable.txt "
+                                  f"{scratch}/unreadable.txt 2>/dev/null"],
                 folder=scratch)
             done = subprocess.run(argv, capture_output=True, timeout=30)
             sandbox.close()
@@ -441,4 +659,11 @@ def self_test(backend: Any = None) -> tuple[bool, str]:
             return False, ("the backend blocked a write the boundary allows, "
                            "so it is not confining. It is failing"
                            + (f": {noise}" if noise else ""))
+        seen = (done.stdout or b"").decode("utf-8", "replace").split()
+        if "readable" not in seen:
+            return False, ("the backend blocked a read the boundary allows, "
+                           "so it is not confining. It is failing")
+        if limit_reads and "unreadable" in seen:
+            return False, "the backend did not block a read outside the "\
+                          "boundary"
     return True, describe_backend(backend)

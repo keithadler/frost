@@ -27,6 +27,24 @@ is not noticed.
 things is unaffected. One that does is refused until it is read and approved
 again with `--approve`, and the refusal says that is the reason.
 
+**`--sandbox` now limits what programs read.** `sandbox may read` bound
+frost's own reads and not the programs it started, so a policy naming only the
+project still let `tar` archive `~/.ssh`. A program may now read what the
+policy names, what it may write, and the system's own files. Held by the
+kernel on macOS and Linux, and proved by the self-test before each run.
+
+**frost's own file check could be stepped around.** With `sandbox may read
+"/work/build/*"`, `put file "/work/build/../../key.txt"` was allowed, and so
+was a link inside the folder leading out of it. Writes and deletes had the
+same gap. Paths are now resolved before they are compared.
+
+**Policies you already have.** One that says `sandbox may read "*"` behaves as
+it did. One that names folders now holds programs to them, and one with no
+`sandbox may read` line lets programs read only the system's own files. If a
+job fails, add the line it needs; the hint says when the sandbox may be why.
+Where the machine cannot limit reads, as in some containers, frost refuses to
+run rather than letting them through.
+
 ### Added
 
 - `--explain` lists what programs are given, under *Hands these to programs*.
@@ -42,6 +60,12 @@ regression in 0.11.0: `--explain`, `--check` and `--approve` ended in an
 `UnboundLocalError` when the script had no variable or handler of its own.
 When it had one, the caution about putting a credential such as `GITHUB_TOKEN`
 in the environment was silently lost instead. Both are as they were in 0.10.0.
+
+**A relative pattern in a sandbox rule now works for frost's own files.**
+`sandbox may read "build/*"` refused `put file "build/notes.txt"`.
+
+**A sandboxed run on macOS leaves nothing behind.** Each one left a small
+profile in the temporary folder.
 
 ## 0.11.0 - 2026-12-24
 
