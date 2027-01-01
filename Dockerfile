@@ -12,7 +12,7 @@
 #
 #   python -m build --outdir dist
 #   docker build --build-arg FROST_VERSION=0.12.0 -t frost .
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # From the wheel this release already built and published, copied into the
 # context, rather than fetched back from PyPI.
